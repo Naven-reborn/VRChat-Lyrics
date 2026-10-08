@@ -3,8 +3,10 @@
 #include "lyric_motion.h"
 #include "ui_motion.h"
 #include "title_glitch.h"
+#include "video_input.h"
 #include "i18n/i18n.h"
 #include "util/foreground.h"
+#include "util/qr_code.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <Windows.h>
@@ -2638,6 +2640,294 @@ static void DrawAudio(State& s) {
     CardEnd();
 }
 
+// ---- Bilibili 账号:扫码登录 ----
+static std::string Ellipsize(const char* text,float max_w) {
+    if(ImGui::CalcTextSize(text).x<=max_w)return text;
+    const char* ellipsis="\xE2\x80\xA6";
+    const float ellipsis_w=ImGui::CalcTextSize(ellipsis).x;
+    std::string out;float w=0.f;
+    for(const char* p=text;*p;){
+        unsigned int c=0;const int len=ImTextCharFromUtf8(&c,p,nullptr);
+        if(len<=0)break;
+        const float cw=ImGui::CalcTextSize(p,p+len).x;
+        if(w+cw+ellipsis_w>max_w)break;
+        out.append(p,(size_t)len);w+=cw;p+=len;
+    }
+    return out+ellipsis;
+}
+
+static const util::QrCode& CachedQr(const std::string& text) {
+    static std::string cached_text;
+    static util::QrCode cached;
+    if(text!=cached_text){
+        cached_text=text;
+        if(text.empty() || !util::EncodeQr(text,cached))cached={};
+    }
+    return cached;
+}
+
+static void DrawBiliAvatar(ImDrawList* dl,ImVec2 c,float r,void* srv) {
+    if(srv){
+        dl->AddImage((ImTextureID)srv,ImVec2(c.x-r,c.y-r),ImVec2(c.x+r,c.y+r));
+    }else{
+        // 默认头像:输入框底色 + 人形剪影
+        dl->AddCircleFilled(c,r,U32(col::bg_input),32);
+        const ImU32 glyph=U32(col::text_dim,.55f);
+        dl->AddCircleFilled(ImVec2(c.x,c.y-r*.16f),r*.27f,glyph,20);
+        dl->PathArcTo(ImVec2(c.x,c.y+r*.64f),r*.5f,IM_PI,IM_PI*2.f,20);
+        dl->PathFillConvex(glyph);
+    }
+    dl->AddCircle(c,r,U32(col::stroke,.9f),32,S(1.f));
+}
+
+// 二维码永远是白底深色模块(手机扫码要求),模块边长取整数像素保证锐利。
+static void DrawQrTile(State& s,ImDrawList* dl,ImVec2 tile_min,float tile,int module_px,int quiet,const util::QrCode& qr) {
+    const int phase=s.bili_qr_phase;
+    const ImVec2 tile_max(tile_min.x+tile,tile_min.y+tile);
+    const ImVec2 c((tile_min.x+tile_max.x)*.5f,(tile_min.y+tile_max.y)*.5f);
+    const ImU32 ink=IM_COL32(24,28,36,255), link=IM_COL32(28,132,196,255);
+    const bool lightish=(col::bg_card.x+col::bg_card.y+col::bg_card.z)>2.0f;
+    dl->AddRectFilled(tile_min,tile_max,IM_COL32(255,255,255,255),S(8.f));
+    if(lightish)dl->AddRect(tile_min,tile_max,U32(col::stroke),S(8.f),0,S(1.f));
+
+    // 新二维码淡入
+    ImGuiStorage* st=ImGui::GetStateStorage();
+    const ImGuiID fade_id=ImGui::GetID("##bili_qr_fade"), key_id=ImGui::GetID("##bili_qr_key");
+    const int key=(int)ImHashStr(s.bili_qr_text.c_str());
+    float fade=st->GetFloat(fade_id,1.f);
+    if(st->GetInt(key_id,0)!=key){st->SetInt(key_id,key);fade=0.f;}
+    fade=interface_motion_enabled?ImMin(1.f,fade+ImGui::GetIO().DeltaTime/.18f):1.f;
+    st->SetFloat(fade_id,fade);
+
+    if(qr.size>0 && phase>=2 && phase<=4){
+        const ImU32 module_col=IM_COL32(16,18,22,(int)(255*fade));
+        const float m=(float)module_px;
+        const ImVec2 o(tile_min.x+quiet*m,tile_min.y+quiet*m);
+        for(int y=0;y<qr.size;++y)
+            for(int x=0;x<qr.size;){
+                if(!qr.Dark(x,y)){++x;continue;}
+                int end=x;
+                while(end<qr.size && qr.Dark(end,y))++end;
+                dl->AddRectFilled(ImVec2(o.x+x*m,o.y+y*m),ImVec2(o.x+end*m,o.y+(y+1)*m),module_col);
+                x=end;
+            }
+    }
+    if(phase==1 || (phase==2 && qr.size==0)){
+        const float a=interface_motion_enabled?(float)ImGui::GetTime()*4.2f:0.f;
+        dl->PathArcTo(c,S(14.f),a,a+IM_PI*1.35f,24);
+        dl->PathStroke(link,0,S(2.5f));
+        return;
+    }
+    if(phase<3)return;
+
+    dl->AddRectFilled(tile_min,tile_max,IM_COL32(255,255,255,228),S(8.f));
+    auto centered=[&](ImFont* font,float y,const char* text,ImU32 color){
+        ImGui::PushFont(font);
+        const ImVec2 size=ImGui::CalcTextSize(text);
+        dl->AddText(ImVec2(std::floor(c.x-size.x*.5f),std::floor(y)),color,text);
+        ImGui::PopFont();
+    };
+    if(phase==3){
+        const ImVec2 mark(c.x,c.y-S(18.f));
+        dl->AddCircleFilled(mark,S(17.f),link,32);
+        dl->PathLineTo(ImVec2(mark.x-S(7.f),mark.y));
+        dl->PathLineTo(ImVec2(mark.x-S(2.f),mark.y+S(5.f)));
+        dl->PathLineTo(ImVec2(mark.x+S(7.5f),mark.y-S(5.f)));
+        dl->PathStroke(IM_COL32(255,255,255,255),0,S(2.4f));
+        centered(font_medium,c.y+S(6.f),i18n::t("Scanned","已扫码","已掃碼"),ink);
+        centered(font_caption,c.y+S(28.f),i18n::t("Confirm on your phone","请在手机上确认","請在手機上確認"),IM_COL32(88,100,118,255));
+    }else{
+        centered(font_medium,c.y-S(20.f),phase==4?i18n::t("QR code expired","二维码已过期","二維碼已過期"):
+            i18n::t("Couldn't load","获取失败","取得失敗"),ink);
+        centered(font_body,c.y+S(4.f),phase==4?i18n::t("Click to refresh","点击刷新","點擊重新整理"):
+            i18n::t("Click to retry","点击重试","點擊重試"),link);
+    }
+}
+
+static void DrawBiliAccount(State& s) {
+    const float dt=ImGui::GetIO().DeltaTime;
+    s.bili_login_toast_sec=ImMax(0.f,s.bili_login_toast_sec-dt);
+    s.bili_logout_confirm_sec=ImMax(0.f,s.bili_logout_confirm_sec-dt);
+    const int phase=s.bili_qr_phase;
+    const bool panel=phase!=0;
+    const bool confirming=!panel && s.bili_logged_in && s.bili_logout_confirm_sec>0.f;
+    const ImVec4 error_col(1.f,.55f,.55f,1.f);
+
+    SectionTitle(i18n::t("BILIBILI ACCOUNT","B 站账号","B 站帳號"));
+    CardBegin("##bili_account");
+    ImDrawList* dl=ImGui::GetWindowDrawList();
+    const float row_w=ContentW();
+    const float row_h=S(44.f), avatar_r=S(20.f), button_h=S(32.f);
+
+    // 同一个 ID:文字切换时按钮回弹动画不断。宽度取所有文案的最大值,避免跳动。
+    const char* labels[]={
+        i18n::t("Scan to sign in###bili_action","扫码登录###bili_action","掃碼登入###bili_action"),
+        i18n::t("Cancel###bili_action","取消###bili_action","取消###bili_action"),
+        i18n::t("Sign out###bili_action","退出登录###bili_action","登出###bili_action"),
+        i18n::t("Confirm###bili_action","确认退出###bili_action","確認登出###bili_action"),
+    };
+    float button_w=S(96.f);
+    for(const char* label:labels)button_w=ImMax(button_w,CalcRenderedTextSize(label).x+S(28.f));
+    const char* button=panel?labels[1]:confirming?labels[3]:s.bili_logged_in?labels[2]:labels[0];
+    const bool inline_button=row_w>=button_w+avatar_r*2.f+S(12.f)+S(150.f);
+
+    std::string title,subtitle;
+    ImVec4 subtitle_col=col::text_dim;
+    if(panel){
+        title=i18n::t("Scan to sign in","扫码登录","掃碼登入");
+        subtitle=i18n::t("Use the Bilibili app to scan the code","使用哔哩哔哩 App 扫一扫","使用嗶哩嗶哩 App 掃一掃");
+    }else if(s.bili_logged_in){
+        title=s.bili_name[0]?s.bili_name:i18n::t("Bilibili user","B 站用户","B 站用戶");
+        if(confirming){
+            subtitle=i18n::t("Click again to sign out","再次点击确认退出登录","再次點擊確認登出");subtitle_col=error_col;
+        }else if(s.bili_login_toast_sec>0.f){
+            subtitle=i18n::t("Signed in","登录成功","登入成功");subtitle_col=col::accent;
+        }else{
+            char buf[64];
+            if(s.bili_level>0)std::snprintf(buf,sizeof(buf),"Lv%d · UID %lld",s.bili_level,s.bili_mid);
+            else std::snprintf(buf,sizeof(buf),"UID %lld",s.bili_mid);
+            subtitle=buf;
+        }
+    }else{
+        title=i18n::t("Not signed in","未登录","未登入");
+        if(s.bili_notice==1){
+            subtitle=i18n::t("Sign-in expired. Scan again to sign in.","登录已过期，请重新扫码登录。","登入已過期，請重新掃碼登入。");
+            subtitle_col=error_col;
+        }else subtitle=i18n::t("Sign in for the best quality your account can play, and live source quality.",
+            "登录后按账号权限解析更高画质，直播可获取原画。","登入後依帳號權限解析更高畫質，直播可取得原畫。");
+    }
+
+    const ImVec2 origin=ImGui::GetCursorScreenPos();
+    DrawBiliAvatar(dl,ImVec2(origin.x+avatar_r,origin.y+row_h*.5f),avatar_r,
+        !panel && s.bili_logged_in?s.bili_avatar_srv:nullptr);
+    const float text_x=origin.x+avatar_r*2.f+S(12.f);
+    const float text_w=ImMax(S(40.f),(inline_button?row_w-button_w-S(12.f):row_w)-(text_x-origin.x));
+    const char* vip=s.bili_vip_label[0]?s.bili_vip_label:i18n::t("VIP","大会员","大會員");
+    const bool show_vip=!panel && s.bili_logged_in && s.bili_vip;
+    ImGui::PushFont(font_caption);
+    const ImVec2 vip_size=ImGui::CalcTextSize(vip);
+    ImGui::PopFont();
+    const float tag_w=show_vip?vip_size.x+S(12.f):0.f;
+
+    ImGui::PushFont(font_medium);
+    const std::string shown_title=Ellipsize(title.c_str(),ImMax(S(20.f),text_w-(show_vip?tag_w+S(8.f):0.f)));
+    const float title_y=origin.y+S(4.f), title_h=ImGui::GetTextLineHeight();
+    dl->AddText(ImVec2(text_x,title_y),U32(col::text),shown_title.c_str());
+    const float title_w=ImGui::CalcTextSize(shown_title.c_str()).x;
+    ImGui::PopFont();
+    ImGui::PushFont(font_caption);
+    if(show_vip){
+        const ImVec2 t0(text_x+title_w+S(8.f),std::floor(title_y+(title_h-vip_size.y-S(4.f))*.5f));
+        dl->AddRectFilled(t0,ImVec2(t0.x+tag_w,t0.y+vip_size.y+S(4.f)),U32(col::accent,.16f),S(6.f));
+        dl->AddText(ImVec2(t0.x+S(6.f),t0.y+S(2.f)),U32(col::accent),vip);
+    }
+    const std::string shown_subtitle=Ellipsize(subtitle.c_str(),text_w);
+    dl->AddText(ImVec2(text_x,origin.y+S(26.f)),U32(subtitle_col),shown_subtitle.c_str());
+    ImGui::PopFont();
+
+    ImGui::Dummy(ImVec2(row_w,row_h));
+    const ImVec2 after_row=ImGui::GetCursorScreenPos();
+    bool clicked=false;
+    const bool accent=!panel && !s.bili_logged_in;
+    if(inline_button){
+        ImGui::SetCursorScreenPos(ImVec2(origin.x+row_w-button_w,origin.y+(row_h-button_h)*.5f));
+        clicked=NLButton(button,button_w,button_h,accent,confirming);
+        ImGui::SetCursorScreenPos(after_row);
+    }else{
+        clicked=NLButton(button,row_w,button_h,accent,confirming);
+    }
+    if(clicked){
+        if(panel)s.bili_login_cancel=true;
+        else if(!s.bili_logged_in){s.bili_login_request=true;s.bili_notice=0;}
+        else if(confirming){s.bili_logout_request=true;s.bili_logout_confirm_sec=0.f;}
+        else s.bili_logout_confirm_sec=3.f;
+    }
+
+    if(!panel && s.bili_logged_in){
+        ImGui::PushFont(font_caption);
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x+row_w);
+        if(s.bili_notice==2)ImGui::TextColored(error_col,"%s",i18n::t(
+            "Couldn't save the sign-in on this PC; you'll need to scan again next launch.",
+            "登录凭据未能保存到本机，下次启动需要重新扫码。","登入憑證未能保存到本機，下次啟動需要重新掃碼。"));
+        ImGui::PushStyleColor(ImGuiCol_Text,col::text_caption);
+        ImGui::TextUnformatted(i18n::t(
+            "Parsing uses this account. Playback URLs then carry your UID, visible to others once pasted into a world.",
+            "解析时使用此账号。生成的播放地址带有账号 UID，粘贴到房间后其他人可见。",
+            "解析時使用此帳號。產生的播放地址帶有帳號 UID，貼到房間後其他人可見。"));
+        ImGui::PopTextWrapPos();
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+    }
+
+    if(panel){
+        ImGui::Dummy(ImVec2(0,S(4.f)));
+        const ImVec2 rule=ImGui::GetCursorScreenPos();
+        dl->AddRectFilled(rule,ImVec2(rule.x+row_w,rule.y+S(1.f)),U32(col::stroke,.8f));
+        ImGui::Dummy(ImVec2(0,S(10.f)));
+
+        const util::QrCode& qr=CachedQr(s.bili_qr_text);
+        const int quiet=3, modules=(qr.size>0?qr.size:49)+quiet*2;
+        const int module_px=ImMax(2,(int)(S(220.f)/(float)modules));
+        const float tile=(float)(module_px*modules);
+        const bool side=row_w>=tile+S(20.f)+S(190.f);
+        const ImVec2 start=ImGui::GetCursorScreenPos();
+        const ImVec2 tile_min=ImFloor(side?start:ImVec2(start.x+(row_w-tile)*.5f,start.y));
+        DrawQrTile(s,dl,tile_min,tile,module_px,quiet,qr);
+        if(phase==4 || phase==5){
+            ImGui::SetCursorScreenPos(tile_min);
+            if(ImGui::InvisibleButton("##bili_qr_tile",ImVec2(tile,tile)))s.bili_login_request=true;
+            if(ImGui::IsItemHovered())ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+        }
+
+        const float col_x=side?tile_min.x+tile+S(20.f):start.x;
+        const float col_w=side?row_w-(col_x-start.x):row_w;
+        ImGui::SetCursorScreenPos(ImVec2(col_x,side?start.y+S(2.f):tile_min.y+tile+S(14.f)));
+        ImGui::BeginGroup();
+        ImGui::PushTextWrapPos(ImGui::GetCursorPos().x+col_w);
+        ImGui::PushFont(font_body);
+        char status[192];
+        const int left=ImMax(0,s.bili_qr_seconds_left);
+        if(phase==5){
+            ImGui::TextColored(error_col,"%s",s.bili_qr_error[0]?s.bili_qr_error:
+                i18n::t("Couldn't get a QR code.","获取二维码失败。","取得二維碼失敗。"));
+        }else{
+            if(phase==1)std::snprintf(status,sizeof(status),"%s",i18n::t("Getting QR code…","正在获取二维码…","正在取得二維碼…"));
+            else if(phase==4)std::snprintf(status,sizeof(status),"%s",i18n::t("QR code expired","二维码已过期","二維碼已過期"));
+            else std::snprintf(status,sizeof(status),"%s · %d:%02d",phase==3?
+                i18n::t("Scanned, confirm on your phone","已扫码，请在手机上确认","已掃碼，請在手機上確認"):
+                i18n::t("Waiting for scan","等待扫码","等待掃碼"),left/60,left%60);
+            StatusRow(phase==3,status,col::accent,phase==2?col::accent:col::text_dim);
+        }
+        ImGui::Dummy(ImVec2(0,S(4.f)));
+        ImGui::PushStyleColor(ImGuiCol_Text,col::text_dim);
+        ImGui::TextUnformatted(i18n::t(
+            "Open the Bilibili app, tap Scan, scan this code and confirm the sign-in on your phone.",
+            "打开哔哩哔哩 App 点“扫一扫”，扫描二维码后在手机上确认登录。",
+            "打開嗶哩嗶哩 App 點「掃一掃」，掃描二維碼後在手機上確認登入。"));
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        ImGui::Dummy(ImVec2(0,S(6.f)));
+        if(NLButton(i18n::t("Refresh QR code###bili_refresh","刷新二维码###bili_refresh","重新整理二維碼###bili_refresh"),
+            side?ImMin(col_w,S(132.f)):col_w,S(30.f),false,false,phase==1))
+            s.bili_login_request=true;
+        ImGui::Dummy(ImVec2(0,S(4.f)));
+        ImGui::PushFont(font_caption);
+        ImGui::PushStyleColor(ImGuiCol_Text,col::text_caption);
+        ImGui::TextUnformatted(i18n::t(
+            "Credentials are stored on this PC with AES-256-GCM; the key is protected by your Windows account. They are only sent to Bilibili.",
+            "登录凭据使用 AES-256-GCM 加密保存在本机，密钥受当前 Windows 账户保护，只会发送给 B 站。",
+            "登入憑證使用 AES-256-GCM 加密保存在本機，金鑰受目前 Windows 帳戶保護，只會傳送給 B 站。"));
+        ImGui::PopStyleColor();
+        ImGui::PopFont();
+        ImGui::PopTextWrapPos();
+        ImGui::EndGroup();
+        const float bottom=ImMax(side?tile_min.y+tile:0.f,ImGui::GetItemRectMax().y);
+        ImGui::SetCursorScreenPos(ImVec2(start.x,bottom));
+        ImGui::Dummy(ImVec2(0,S(2.f)));
+    }
+    CardEnd();
+}
+
 static bool VideoSelect(const char* id,int& index,const std::vector<std::string>& labels) {
     if(labels.empty())return false;
     index=ImClamp(index,0,(int)labels.size()-1);
@@ -2647,18 +2937,42 @@ static bool VideoSelect(const char* id,int& index,const std::vector<std::string>
 }
 static void DrawVideoTab(State& s) {
     s.video_copy_toast_sec=ImMax(0.f,s.video_copy_toast_sec-ImGui::GetIO().DeltaTime);
+    s.video_clipboard_notice_sec=ImMax(0.f,s.video_clipboard_notice_sec-ImGui::GetIO().DeltaTime);
+    if(s.video_clipboard_notice_sec==0.f)s.video_clipboard_notice=0;
     const bool busy=s.video_status==1;
+    DrawBiliAccount(s);
     SectionTitle(i18n::t("BILIBILI VIDEO / LIVE","BILIBILI 视频 / 直播","BILIBILI 影片 / 直播"));
     CardBegin("##video_input");
     ImGui::TextWrapped("%s",i18n::t("BV / AV / video link / b23.tv / live room link",
         "支持 BV / AV 号、视频链接、b23.tv 分享短链、直播间链接。",
         "支援 BV / AV 號、影片連結、b23.tv 分享短連結、直播間連結。"));
     ImGui::BeginDisabled(busy);
+    const char* paste_label=i18n::t("Read clipboard###video_paste","读取剪贴板###video_paste","讀取剪貼簿###video_paste");
+    const float row_width=ContentW();
+    const float paste_width=ImMax(S(112.f),CalcRenderedTextSize(paste_label).x+S(24.f));
+    const bool inline_paste=row_width>=paste_width+S(188.f);
     if(NLInputText("##video_in","https://www.bilibili.com/video/...  /  https://live.bilibili.com/...",
-        s.video_input,sizeof(s.video_input))){
-        s.video_input_changed=true;
-        s.video_result={};s.video_result_url[0]=0;s.video_error[0]=0;
-        s.video_status=0;s.video_page_index=s.video_quality_index=s.video_stream_index=0;
+        s.video_input,sizeof(s.video_input),inline_paste?row_width-paste_width-S(8.f):row_width)){
+        InvalidateVideoInput(s);
+        s.video_clipboard_notice=0;
+    }
+    const float input_height=ImGui::GetItemRectSize().y;
+    if(inline_paste)ImGui::SameLine(0,S(8.f));
+    const char* paste_button=s.video_clipboard_notice==1?
+        i18n::t("Pasted###video_paste","已读取###video_paste","已讀取###video_paste"):paste_label;
+    if(NLButton(paste_button,inline_paste?paste_width:row_width,input_height,false,false,busy)){
+        // Read only on the user's click; never poll or log clipboard contents.
+        const auto result=PasteVideoInput(s,ImGui::GetClipboardText());
+        s.video_clipboard_notice=result==VideoPasteResult::Applied?1:
+            result==VideoPasteResult::Empty?2:result==VideoPasteResult::TooLong?3:0;
+        s.video_clipboard_notice_sec=3.f;
+    }
+    if(s.video_clipboard_notice==2 || s.video_clipboard_notice==3){
+        ImGui::PushFont(font_caption);
+        ImGui::TextWrapped("%s",s.video_clipboard_notice==2?
+            i18n::t("No text in clipboard. Input unchanged.","剪贴板中没有文字，已保留原内容。","剪貼簿中沒有文字，已保留原內容。"):
+            i18n::t("Text is too long. Copy just the link or BV/AV ID.","剪贴板内容过长，请只复制链接或 BV / AV 号。","剪貼簿內容過長，請只複製連結或 BV / AV 號。"));
+        ImGui::PopFont();
     }
     if(!s.video_result.pages.empty()){
         ImGui::TextUnformatted(i18n::t("Episode / part","视频分集","影片分集"));
@@ -2670,7 +2984,8 @@ static void DrawVideoTab(State& s) {
     }
     if(!s.video_result.qualities.empty()){
         ImGui::TextUnformatted(i18n::t("Requested quality","请求清晰度","請求清晰度"));
-        std::vector<std::string> labels={i18n::t("Automatic","自动","自動")};
+        std::vector<std::string> labels={s.bili_logged_in?
+            i18n::t("Automatic (best for account)","自动（账号可用最高）","自動（帳號可用最高）"):i18n::t("Automatic","自动","自動")};
         for(const auto& quality:s.video_result.qualities)labels.push_back(quality.label);
         if(VideoSelect("##video_quality",s.video_quality_index,labels)){
             s.video_result_url[0]=0;s.video_status=0;
@@ -2697,6 +3012,13 @@ static void DrawVideoTab(State& s) {
         ImGui::Text("%s · %s",s.video_result.live?i18n::t("Live","直播","直播"):i18n::t("Video","视频","影片"),
             s.video_result.quality.c_str());
         if(!s.video_result.warning.empty())ImGui::TextWrapped("%s",s.video_result.warning.c_str());
+        if(s.bili_reparse_hint){
+            ImGui::PushStyleColor(ImGuiCol_Text,col::accent);
+            ImGui::TextWrapped("%s",s.bili_logged_in?
+                i18n::t("Signed in. Parse again for the best quality your account can play.","已登录，重新解析即可获取账号可用的最高画质。","已登入，重新解析即可取得帳號可用的最高畫質。"):
+                i18n::t("Signed out. Parse again to refresh the URL as a guest.","已退出登录，重新解析将以游客身份获取地址。","已登出，重新解析將以訪客身分取得地址。"));
+            ImGui::PopStyleColor();
+        }
         if(!s.video_result.streams.empty()){
             std::vector<std::string> labels;
             for(const auto& stream:s.video_result.streams)labels.push_back(stream.label+" · "+stream.format);
@@ -3002,7 +3324,7 @@ void Draw(State& s, int win_w, int win_h) {
 #ifdef VRC_UI_TEST
     const char* ver = "UI TEST";
 #else
-    const char* ver = "v3.4";
+    const char* ver = "v3.5";
 #endif
     ImVec2 vsz = ImGui::CalcTextSize(ver);
     dl_fg->AddText(ImVec2(f0.x + wsz.x - vsz.x - S(12.f), f0.y + footer_h - S(18.f)),

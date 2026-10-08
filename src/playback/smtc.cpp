@@ -232,18 +232,20 @@ bool SmtcWatcher::Start() {
 void SmtcWatcher::Stop() {
     // 只发停止信号并 join。绝不能在这里做 WinRT 调用 —— 退出路径上主线程
     // 若再阻塞在某个 SMTC async.get() 上,窗口会直接"未响应"。
-    if (!m_running.exchange(false)) return;
+    m_running.store(false);
     if (m_thread.joinable()) m_thread.join();
 }
 
 void SmtcWatcher::ThreadProc() {
-    winrt::init_apartment(winrt::apartment_type::multi_threaded);
-
+    bool apartment_initialized = false;
     winrt_ns::GlobalSystemMediaTransportControlsSessionManager mgr{ nullptr };
     try {
+        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+        apartment_initialized = true;
         mgr = winrt_ns::GlobalSystemMediaTransportControlsSessionManager::RequestAsync().get();
     } catch (...) {
         m_running = false;
+        if (apartment_initialized) winrt::uninit_apartment();
         return;
     }
 

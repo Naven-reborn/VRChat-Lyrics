@@ -11,8 +11,8 @@ if(-not $builder){throw 'Install Visual Studio C++ Build Tools first.'}
 Push-Location $PSScriptRoot
 try {
     & $builder 'vrc-lyrics.sln' "/p:Configuration=$Configuration" '/p:Platform=x64' `
-        '/p:TargetName=vrc-lyrics-3.4' "/p:OutDir=out\$Configuration\" `
-        "/p:IntDir=out\3.4-obj\$Configuration\" '/m' '/nologo' '/v:minimal'
+        '/p:TargetName=vrc-lyrics-3.5' "/p:OutDir=out\$Configuration\" `
+        "/p:IntDir=out\3.5-obj\$Configuration\" '/m' '/nologo' '/v:minimal'
     if($LASTEXITCODE -ne 0){throw "Build failed: $LASTEXITCODE"}
-    Write-Output (Join-Path $PSScriptRoot "out\$Configuration\vrc-lyrics-3.4.exe")
+    Write-Output (Join-Path $PSScriptRoot "out\$Configuration\vrc-lyrics-3.5.exe")
 }finally{Pop-Location}

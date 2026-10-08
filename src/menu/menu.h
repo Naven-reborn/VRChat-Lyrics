@@ -172,6 +172,30 @@ struct State {
     bool video_input_changed=true;
     std::string video_last_input;
     float video_copy_toast_sec  = 0.f;   // 复制成功 toast 倒计时
+    int video_clipboard_notice = 0;     // 0=none, 1=pasted, 2=empty, 3=too long
+    float video_clipboard_notice_sec = 0.f;
+
+    // Bilibili 账号(扫码登录)。这里只放显示用的资料;Cookie 只在 main.cpp
+    // 和加密文件里,不进 State。
+    // bili_qr_phase: 0=面板关闭 1=获取二维码 2=等待扫码 3=已扫码待确认 4=已过期 5=出错
+    bool      bili_logged_in = false;
+    bool      bili_vip = false;
+    int       bili_level = 0;
+    long long bili_mid = 0;
+    char      bili_name[96] = "";
+    char      bili_vip_label[48] = "";
+    void*     bili_avatar_srv = nullptr;    // main.cpp 持有 SRV 生命周期
+    int       bili_qr_phase = 0;
+    std::string bili_qr_text;               // 编进二维码的登录链接
+    int       bili_qr_seconds_left = 0;
+    char      bili_qr_error[160] = "";
+    int       bili_notice = 0;              // 0=无 1=登录已过期 2=凭据未能保存到本机
+    bool      bili_login_request = false;   // 打开面板 / 刷新二维码
+    bool      bili_login_cancel = false;
+    bool      bili_logout_request = false;
+    float     bili_logout_confirm_sec = 0.f; // 退出登录需要二次确认
+    float     bili_login_toast_sec = 0.f;
+    bool      bili_reparse_hint = false;    // 登录状态在当前结果之后变了
 };
 
 void Draw(State& s, int win_w, int win_h);

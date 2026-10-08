@@ -10,7 +10,9 @@ enum class ErrorCode { None, NoBv, ShortlinkFailed, Network, Api, NoStream,
 struct Page { int number=1; int64_t cid=0; std::string title; int duration=0; };
 struct Quality { int id=0; std::string label; };
 struct Stream { std::string url, label, format; };
-struct ParseOptions { int page=0; int quality=0; };
+// cookie: Cookie header value from the user's own QR login (Account::CookieHeader),
+// empty for guest requests. It is sent only to Bilibili API hosts.
+struct ParseOptions { int page=0; int quality=0; std::string cookie; };
 struct ParseResult {
     bool ok=false, live=false;
     ErrorCode error=ErrorCode::None;
@@ -21,11 +23,14 @@ struct ParseResult {
     std::vector<Quality> qualities;
     std::vector<Stream> streams;
 };
-// Test seam; normal calls use WinHTTP. No cookies or credentials are collected.
+// Test seam; empty members use WinHTTP.
 struct Transport {
     std::function<bool(const std::string&,const std::string&,std::string&,int&)> get;
     std::function<bool(const std::string&,const std::string&,std::string&,int&)> redirect;
+    std::function<bool(const std::string&,const std::string&,const std::string&,std::string&,int&)> post;
 };
+// Browser-like request headers shared by the parser and the account module.
+std::string RequestHeaders(const std::string& cookie={});
 ParseResult Parse(const std::string& input, const ParseOptions& options={}, const Transport& transport={});
 std::string QualityLabel(int quality,bool live=false);
 }

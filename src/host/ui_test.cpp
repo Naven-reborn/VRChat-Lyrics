@@ -5,8 +5,10 @@
 #include "menu/lyric_motion.h"
 #include "menu/ui_motion.h"
 #include "menu/title_glitch.h"
+#include "menu/video_input.h"
 #include "bilibili/parser_checks.h"
 #include "util/image.h"
+#include "util/qr_code.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "backends/imgui_impl_dx11.h"
@@ -61,6 +63,45 @@ int RunUiCapture(const wchar_t* args) {
     CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     try {
         bilibili::ParserChecks(report);
+        bilibili::AccountChecks(report,output);
+        {
+            // Structure only; decoding was cross-checked with zxing-cpp across versions 1-10.
+            util::QrCode qr;
+            const std::string login_url="https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&callback=close&qrcode_key=0123456789abcdef0123456789abcdef&from=";
+            Check(util::EncodeQr(login_url,qr) && qr.size==49,"login URL fits QR version 8");
+            auto finder=[&](int ox,int oy){
+                for(int y=0;y<7;++y)for(int x=0;x<7;++x){
+                    const int d=std::max(std::abs(x-3),std::abs(y-3));
+                    if(qr.Dark(ox+x,oy+y)!=(d!=2))return false;
+                }
+                return true;
+            };
+            Check(finder(0,0) && finder(qr.size-7,0) && finder(0,qr.size-7),"QR finder patterns");
+            for(int i=8;i<qr.size-8;++i)Check(qr.Dark(i,6)==(i%2==0) && qr.Dark(6,i)==(i%2==0),"QR timing patterns");
+            Check(!util::EncodeQr(std::string(400,'x'),qr),"oversized QR text rejected");
+        }
+        report<<"PASS: QR encoder structure for the login URL\n";
+        {
+            menu::State input;
+            strcpy_s(input.video_input,"old input");
+            input.video_status=2;input.video_result.ok=true;
+            input.video_result.pages={{1,1,"old",1}};
+            strcpy_s(input.video_result_url,"old URL");
+            Check(menu::PasteVideoInput(input," \r\n分享：\thttps://b23.tv/fixture\r\n ")==menu::VideoPasteResult::Applied,"clipboard accepts UTF-8 share text");
+            Check(std::string(input.video_input)=="分享： https://b23.tv/fixture","clipboard trims and flattens share text");
+            Check(input.video_status==0&&input.video_result_url[0]==0&&input.video_result.pages.empty()&&input.video_input_changed&&!input.video_parse_request,
+                "paste invalidates old result without parsing");
+            const std::string previous=input.video_input;
+            Check(menu::PasteVideoInput(input,nullptr)==menu::VideoPasteResult::Empty&&std::string(input.video_input)==previous,"empty clipboard preserves input");
+            Check(menu::PasteVideoInput(input," \r\n\t ")==menu::VideoPasteResult::Empty,"blank clipboard");
+            const std::string long_text(512,'x');
+            Check(menu::PasteVideoInput(input,long_text.c_str())==menu::VideoPasteResult::TooLong&&std::string(input.video_input)==previous,"oversized clipboard never truncates URL");
+            const std::string capacity_text(511,'x');
+            Check(menu::PasteVideoInput(input,capacity_text.c_str())==menu::VideoPasteResult::Applied,"clipboard fits exact buffer boundary");
+            input.video_status=1;
+            Check(menu::PasteVideoInput(input,"BV1xx411c7mu")==menu::VideoPasteResult::Busy&&std::string(input.video_input)==capacity_text,"paste blocked while parsing");
+        }
+        report<<"PASS: UTF-8 clipboard text, blank/oversized input, buffer boundary, stale result reset and busy guard\n";
         for(int cycle=0;cycle<20;++cycle){
             const double start=cycle*3.0;
             Check(menu::motion::TitleGlitch(start+.3,12345).strength>.99f,"glitch active second");
@@ -250,6 +291,8 @@ int RunUiCapture(const wchar_t* args) {
         state.ui_motion=false;state.current_tab=menu::Tab::Lyrics;state.tab_transition=0;render();
         Check(state.tab_transition==1.f,"UI motion disabled page");
         report<<"PASS: fixed page width, rapid theme retarget, reduced UI motion\n";
+        // Signed-out account card sits above the video input; it is a fixed-height row.
+        const float account_h=118.f;
         state.current_tab=menu::Tab::Video;state.tab_transition=1;
         strcpy_s(state.video_input,"https://www.bilibili.com/video/BV1xx411c7mu/");
         state.video_input_changed=false;state.video_status=2;
@@ -267,7 +310,7 @@ int RunUiCapture(const wchar_t* args) {
         for(int i=3;i<=120;++i)state.video_result.pages.push_back({i,100+i,"分集 "+std::to_string(i),90});
         state.video_page_index=97;
         for(int i=0;i<8;++i)render();
-        io.AddMousePosEvent(500,190);render();io.AddMouseButtonEvent(0,true);render();io.AddMouseButtonEvent(0,false);render();
+        io.AddMousePosEvent(500,190+account_h);render();io.AddMouseButtonEvent(0,true);render();io.AddMouseButtonEvent(0,false);render();
         for(int i=0;i<18;++i)render();render("11-glass-episodes.png");
         ImGuiWindow* list=nullptr;
         for(auto* window:GImGui->Windows)if(window->Active && strstr(window->Name,"##nlcombo_panel_"))list=window;
@@ -283,7 +326,7 @@ int RunUiCapture(const wchar_t* args) {
         io.AddMouseButtonEvent(0,true);render();io.AddMouseButtonEvent(0,false);render();
         Check(state.video_page_index!=old_episode && state.video_result_url[0]==0 && state.video_status==0,"custom episode selection invalidates old URL");
         for(int i=0;i<15;++i)render();
-        io.AddMousePosEvent(500,190);render();io.AddMouseButtonEvent(0,true);render();io.AddMouseButtonEvent(0,false);render();
+        io.AddMousePosEvent(500,190+account_h);render();io.AddMouseButtonEvent(0,true);render();io.AddMouseButtonEvent(0,false);render();
         for(int i=0;i<15;++i)render();
         for(const auto theme:{menu::Theme::Dark,menu::Theme::Light}){
             state.theme=theme;menu::SnapTheme(theme);for(int i=0;i<5;++i)render();
@@ -299,6 +342,77 @@ int RunUiCapture(const wchar_t* args) {
         for(int i=0;i<8;++i)render();render("10-live-offline.png");
         report<<"PASS: pause toggle and all five sidebar destinations\n";
         report<<"PASS: offscreen renders, light/dark/acrylic palette, long text, empty, paused\n";
+        // Substitute the platform callback: never read or overwrite the user's clipboard.
+        struct ClipboardFixture { const char* text=" \r\nhttps://b23.tv/fixture "; int reads=0; } clipboard;
+        auto& platform=ImGui::GetPlatformIO();
+        const auto original_get=platform.Platform_GetClipboardTextFn;
+        void* original_data=platform.Platform_ClipboardUserData;
+        platform.Platform_ClipboardUserData=&clipboard;
+        platform.Platform_GetClipboardTextFn=[](ImGuiContext*)->const char*{
+            auto* fixture=static_cast<ClipboardFixture*>(ImGui::GetPlatformIO().Platform_ClipboardUserData);
+            ++fixture->reads;return fixture->text;
+        };
+        state.video_status=0;state.video_clipboard_notice=0;
+        for(int i=0;i<8;++i)render();
+        Check(clipboard.reads==0,"clipboard is not polled");
+        auto click_paste=[&]{io.AddMousePosEvent(900,139+account_h);render();io.AddMouseButtonEvent(0,true);render();io.AddMouseButtonEvent(0,false);render();};
+        click_paste();
+        Check(clipboard.reads==1 && std::string(state.video_input)=="https://b23.tv/fixture" && !state.video_parse_request,"clipboard button fills without submitting");
+        for(int i=0;i<8;++i)render();render("14-video-clipboard.png");
+        state.video_status=1;click_paste();Check(clipboard.reads==1,"disabled paste button does not read clipboard");
+        state.video_status=0;clipboard.text="";click_paste();
+        Check(clipboard.reads==2 && state.video_clipboard_notice==2 && std::string(state.video_input)=="https://b23.tv/fixture","empty clipboard UI feedback");
+        render("15-video-clipboard-empty.png");
+        state.video_clipboard_notice=0;state.video_clipboard_notice_sec=0;
+        resize(510,720);for(int i=0;i<8;++i)render();render("16-video-clipboard-narrow.png");
+        resize(1000,680);
+        platform.Platform_GetClipboardTextFn=original_get;platform.Platform_ClipboardUserData=original_data;
+        report<<"PASS: clipboard button click, no polling, no auto-parse, disabled guard, empty feedback and narrow layout\n";
+        // Bilibili sign-in card. Display state only: main.cpp owns the network flow.
+        {
+            auto click=[&](float x,float y){io.AddMousePosEvent(x,y);render();io.AddMouseButtonEvent(0,true);render();io.AddMouseButtonEvent(0,false);render();};
+            const float action_x=908.f,action_y=127.f;
+            state.current_tab=menu::Tab::Video;state.tab_transition=1;state.ui_motion=true;
+            state.theme=menu::Theme::Dark;menu::SnapTheme(state.theme);
+            menu::InvalidateVideoInput(state);state.video_input[0]=0;
+            for(int i=0;i<8;++i)render();render("17-bili-signed-out.png");
+            click(action_x,action_y);
+            Check(state.bili_login_request && !state.bili_logout_request,"sign-in button requests a QR code");
+            state.bili_login_request=false;
+            state.bili_qr_phase=1;for(int i=0;i<8;++i)render();render("18-bili-qr-loading.png");
+            state.bili_qr_phase=2;state.bili_qr_seconds_left=161;
+            state.bili_qr_text="https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&callback=close&qrcode_key=0123456789abcdef0123456789abcdef&from=";
+            for(int i=0;i<20;++i)render();render("19-bili-qr-waiting.png");
+            state.bili_qr_phase=3;for(int i=0;i<8;++i)render();render("20-bili-qr-scanned.png");
+            state.bili_qr_phase=4;for(int i=0;i<8;++i)render();render("21-bili-qr-expired.png");
+            click(342.f,287.f);
+            Check(state.bili_login_request,"clicking the expired QR refreshes it");
+            state.bili_login_request=false;
+            click(action_x,action_y);
+            Check(state.bili_login_cancel && !state.bili_login_request,"cancel button while the QR panel is open");
+            state.bili_login_cancel=false;
+            state.bili_qr_phase=5;strcpy_s(state.bili_qr_error,"网络请求失败（HTTP 0），请检查网络后重试。");
+            for(int i=0;i<8;++i)render();render("22-bili-qr-error.png");
+            state.bili_qr_phase=0;state.bili_qr_error[0]=0;
+            state.bili_logged_in=true;state.bili_vip=true;state.bili_level=6;state.bili_mid=4242;
+            strcpy_s(state.bili_name,"VRC 测试账号");strcpy_s(state.bili_vip_label,"年度大会员");
+            for(int i=0;i<8;++i)render();render("23-bili-signed-in.png");
+            click(action_x,action_y);
+            Check(!state.bili_logout_request && state.bili_logout_confirm_sec>0.f,"sign-out needs a second click");
+            for(int i=0;i<4;++i)render();render("24-bili-sign-out-confirm.png");
+            click(action_x,action_y);
+            Check(state.bili_logout_request,"second click signs out");
+            state.bili_logout_request=false;
+            state.bili_logged_in=false;state.bili_qr_phase=2;
+            state.theme=menu::Theme::Light;menu::SnapTheme(state.theme);
+            for(int i=0;i<8;++i)render();render("25-bili-qr-light.png");
+            resize(510,720);for(int i=0;i<8;++i)render();render("26-bili-qr-narrow.png");
+            resize(1000,680);
+            state.theme=menu::Theme::Blur;menu::SnapTheme(state.theme);
+            for(int i=0;i<8;++i)render();render("27-bili-qr-glass.png");
+            state.bili_qr_phase=0;state.bili_qr_text.clear();
+        }
+        report<<"PASS: Bilibili sign-in card, QR loading/waiting/scanned/expired/error, cancel, refresh, two-step sign-out, light/glass/narrow\n";
         state.current_tab=menu::Tab::Lyrics;state.ui_motion=true;state.tab_transition=1;
         const double sample_times[]={.16,.50,.70,.85,.97,1.1,2.9,3.16};
         for(int i=0;i<8;++i){

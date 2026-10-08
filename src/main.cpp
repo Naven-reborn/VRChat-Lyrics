@@ -16,6 +16,7 @@
 #include "audio/process_find.h"
 #include "audio/vbcable_installer.h"
 #include "bilibili/parser.h"
+#include "bilibili/account.h"
 #include "imgui.h"
 #ifdef VRC_UI_TEST
 #include "host/ui_test.h"
@@ -78,7 +79,7 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
         w = (std::min)(w, (int)(work_area.right-work_area.left)-32);
         h = (std::min)(h, (int)(work_area.bottom-work_area.top)-32);
     }
-    if (!window.Create(L"VRC Lyrics 3.4", w, h)) { Log("window failed"); return 1; }
+    if (!window.Create(L"VRC Lyrics 3.5", w, h)) { Log("window failed"); return 1; }
     window.SetDragRegion((int)(40 * menu::ui_scale));
     window.SetTitleButtonZone((int)(180 * menu::ui_scale));
     Log("window ok");
@@ -240,6 +241,154 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
         unsigned revision=0;
     };
     auto video_state = std::make_shared<VideoParseState>();
+
+    // Bilibili 账号:扫码登录 / 资料刷新 / 退出同样放后台线程,结果经 mu 发布,
+    // 主循环每帧把显示字段镜像进 menu_state。Cookie 只留在 bili_account,
+    // 解析时按值拷给 worker,不进 menu::State。
+    struct BiliLoginState {
+        std::mutex mu;
+        unsigned revision = 0;
+        std::atomic<unsigned> flow{0};   // 每次开始 / 取消扫码 +1,旧轮询线程自行退出
+        unsigned epoch = 0;              // 每次登录 / 退出 +1(mu 保护),过期的资料刷新不再落盘
+        int qr_phase = 0;                // 同 menu::State::bili_qr_phase
+        std::string qr_url, qr_error;
+        std::chrono::steady_clock::time_point qr_deadline{};
+        bool account_ready = false;      // account 要替换主线程那份
+        bilibili::Account account;
+        bool avatar_ready = false;
+        std::vector<uint8_t> avatar;
+        int notice = 0;                  // 同 menu::State::bili_notice
+        bool login_success = false;
+    };
+    auto bili = std::make_shared<BiliLoginState>();
+    const auto bili_file = config::DataDir() / L"bilibili-account.dat";
+    bilibili::Account bili_account;
+    ID3D11ShaderResourceView* bili_avatar_srv = nullptr;
+    auto bili_qr_deadline = std::chrono::steady_clock::now();
+
+    auto sync_bili_display = [&]() {
+        menu_state.bili_logged_in = bili_account.LoggedIn();
+        menu_state.bili_vip = bili_account.vip;
+        menu_state.bili_level = bili_account.level;
+        menu_state.bili_mid = bili_account.mid;
+        strncpy_s(menu_state.bili_name, bili_account.name.c_str(), _TRUNCATE);
+        strncpy_s(menu_state.bili_vip_label, bili_account.vip_label.c_str(), _TRUNCATE);
+        if (!bili_account.LoggedIn() && bili_avatar_srv) { bili_avatar_srv->Release(); bili_avatar_srv = nullptr; }
+        menu_state.bili_avatar_srv = bili_avatar_srv;
+    };
+
+    // 启动时补全资料、确认 Cookie 仍有效;期间登录 / 退出过就丢弃结果。
+    auto start_bili_profile_refresh = [&]() {
+        unsigned epoch = 0;
+        { std::lock_guard<std::mutex> lock(bili->mu); epoch = bili->epoch; }
+        auto st = bili;
+        std::thread([st, file = bili_file, account = bili_account, epoch]() mutable {
+            std::string error;
+            const auto status = bilibili::FetchProfile(account, error);
+            std::vector<uint8_t> avatar;
+            if (status != bilibili::ProfileStatus::LoggedOut) bilibili::FetchAvatar(account, avatar);
+            std::lock_guard<std::mutex> lock(st->mu);
+            if (st->epoch != epoch) return;
+            if (status == bilibili::ProfileStatus::LoggedOut) {
+                bilibili::DeleteAccount(file);
+                ++st->epoch;
+                st->account = {};
+                st->account_ready = true;
+                st->notice = 1;
+            } else if (status == bilibili::ProfileStatus::Ok) {
+                bilibili::SaveAccount(file, account);
+                st->account = std::move(account);
+                st->account_ready = true;
+            }
+            if (!avatar.empty()) { st->avatar = std::move(avatar); st->avatar_ready = true; }
+            ++st->revision;
+        }).detach();
+    };
+
+    auto start_bili_qr_login = [&]() {
+        const unsigned flow = ++bili->flow;
+        {
+            std::lock_guard<std::mutex> lock(bili->mu);
+            bili->qr_phase = 1; bili->qr_url.clear(); bili->qr_error.clear();
+            bili->notice = 0;
+            ++bili->revision;
+        }
+        auto st = bili;
+        std::thread([st, file = bili_file, flow] {
+            auto alive = [&] { return st->flow.load() == flow; };
+            auto publish = [&](int phase, const std::string& error) {
+                std::lock_guard<std::mutex> lock(st->mu);
+                if (!alive()) return;
+                st->qr_phase = phase; st->qr_error = error;
+                ++st->revision;
+            };
+            bilibili::QrTicket ticket;
+            std::string error;
+            if (!bilibili::QrGenerate(ticket, error)) { publish(5, error); return; }
+            // 二维码 180 s 有效;本地也计时,网络卡住时不会一直显示“等待扫码”。
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(180);
+            {
+                std::lock_guard<std::mutex> lock(st->mu);
+                if (!alive()) return;
+                st->qr_phase = 2; st->qr_url = ticket.url; st->qr_deadline = deadline;
+                ++st->revision;
+            }
+            int failures = 0, shown = 2;
+            while (alive()) {
+                for (int i = 0; i < 10 && alive(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                if (!alive()) return;
+                if (std::chrono::steady_clock::now() >= deadline) { publish(4, {}); return; }
+                auto poll = bilibili::QrPoll(ticket.key);
+                switch (poll.status) {
+                    case bilibili::QrStatus::Waiting:
+                    case bilibili::QrStatus::Scanned: {
+                        failures = 0;
+                        const int phase = poll.status == bilibili::QrStatus::Scanned ? 3 : 2;
+                        if (phase != shown) { shown = phase; publish(phase, {}); }
+                        break;
+                    }
+                    case bilibili::QrStatus::Expired: publish(4, {}); return;
+                    case bilibili::QrStatus::Failed:
+                        // 网络抖动重试几次;已确认却拿不到凭据则立即报错。
+                        if (poll.fatal || ++failures >= 5) { publish(5, poll.message); return; }
+                        break;
+                    case bilibili::QrStatus::Confirmed: {
+                        auto account = std::move(poll.account);
+                        std::string profile_error;
+                        bilibili::FetchProfile(account, profile_error); // 失败不影响登录,下次启动再补
+                        std::vector<uint8_t> avatar;
+                        bilibili::FetchAvatar(account, avatar);
+                        std::lock_guard<std::mutex> lock(st->mu);
+                        if (!alive()) return; // 期间点了取消:不保存
+                        ++st->epoch;
+                        st->notice = bilibili::SaveAccount(file, account) ? 0 : 2;
+                        st->account = std::move(account);
+                        st->account_ready = true;
+                        st->avatar = std::move(avatar);
+                        st->avatar_ready = true;
+                        st->qr_phase = 0; st->qr_url.clear();
+                        st->login_success = true;
+                        ++st->revision;
+                        return;
+                    }
+                }
+            }
+        }).detach();
+    };
+
+    if (bilibili::LoadAccount(bili_file, bili_account)) {
+        const auto now_unix = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        if (bili_account.expires > 0 && bili_account.expires <= now_unix) {
+            bilibili::DeleteAccount(bili_file);
+            bili_account = {};
+            std::lock_guard<std::mutex> lock(bili->mu);
+            bili->notice = 1;
+        } else {
+            start_bili_profile_refresh();
+        }
+    }
+    sync_bili_display();
 
     auto copy_to_clipboard = [&](const char* utf8) -> bool {
         if (!utf8 || !*utf8) return false;
@@ -621,13 +770,82 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
             }
         }
 
+        // Bilibili 账号:处理 UI 请求,再把 worker 发布的结果镜像回来。
+        {
+            if (menu_state.bili_login_request) {
+                menu_state.bili_login_request = false;
+                start_bili_qr_login();
+            }
+            if (menu_state.bili_login_cancel) {
+                menu_state.bili_login_cancel = false;
+                ++bili->flow;
+                std::lock_guard<std::mutex> lock(bili->mu);
+                bili->qr_phase = 0; bili->qr_url.clear();
+                ++bili->revision;
+            }
+            if (menu_state.bili_logout_request) {
+                menu_state.bili_logout_request = false;
+                // 本地凭据立即删除;服务端注销尽力而为,失败也不影响本地退出。
+                bilibili::Account old = bili_account;
+                bili_account = {};
+                {
+                    std::lock_guard<std::mutex> lock(bili->mu);
+                    ++bili->epoch; ++bili->flow;
+                    bilibili::DeleteAccount(bili_file);
+                    bili->account = {}; bili->account_ready = false;
+                    bili->avatar.clear(); bili->avatar_ready = false;
+                    bili->qr_phase = 0; bili->notice = 0;
+                    ++bili->revision;
+                }
+                if (menu_state.video_status == 2) menu_state.bili_reparse_hint = true;
+                sync_bili_display();
+                std::thread([old] { bilibili::Logout(old); }).detach();
+            }
+            static unsigned bili_seen = ~0u;
+            std::lock_guard<std::mutex> lock(bili->mu);
+            if (bili_seen != bili->revision) {
+                bili_seen = bili->revision;
+                if (bili->account_ready) {
+                    bili->account_ready = false;
+                    const bool was_logged_in = bili_account.LoggedIn();
+                    bili_account = bili->account;
+                    if (was_logged_in != bili_account.LoggedIn() && menu_state.video_status == 2)
+                        menu_state.bili_reparse_hint = true;
+                }
+                if (bili->avatar_ready) {
+                    bili->avatar_ready = false;
+                    if (!bili->avatar.empty() && bili_account.LoggedIn()) {
+                        if (auto* srv = util::CreateCircularTexture(d3d.Device(), bili->avatar.data(), bili->avatar.size(), 96, true)) {
+                            if (bili_avatar_srv) bili_avatar_srv->Release();
+                            bili_avatar_srv = srv;
+                        }
+                    }
+                    bili->avatar.clear();
+                }
+                if (bili->login_success) { bili->login_success = false; menu_state.bili_login_toast_sec = 2.5f; }
+                menu_state.bili_qr_phase = bili->qr_phase;
+                menu_state.bili_qr_text = bili->qr_url;
+                copy_safe(menu_state.bili_qr_error, sizeof(menu_state.bili_qr_error), bili->qr_error);
+                menu_state.bili_notice = bili->notice;
+                bili_qr_deadline = bili->qr_deadline;
+                sync_bili_display();
+            }
+            if (menu_state.bili_qr_phase == 2 || menu_state.bili_qr_phase == 3) {
+                const auto left = std::chrono::duration_cast<std::chrono::seconds>(
+                    bili_qr_deadline - std::chrono::steady_clock::now()).count();
+                menu_state.bili_qr_seconds_left = (int)(left > 0 ? left : 0);
+            }
+        }
+
         // Parser results are published once, with options captured before dispatch.
         {
             static unsigned received_revision=0;
             if(menu_state.video_parse_request && !video_state->running.load()) {
                 menu_state.video_parse_request=false;
+                menu_state.bili_reparse_hint=false;
                 const std::string input=menu_state.video_input;
                 bilibili::ParseOptions options;
+                options.cookie=bili_account.CookieHeader();
                 if(!menu_state.video_input_changed) {
                     const auto& pages=menu_state.video_result.pages;
                     if(menu_state.video_page_index>=0 && menu_state.video_page_index<(int)pages.size())
@@ -749,6 +967,9 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
     if (current_srv)  { current_srv->Release();  current_srv  = nullptr; }
     if (previous_srv) { previous_srv->Release(); previous_srv = nullptr; }
     if (square_srv) { square_srv->Release(); square_srv = nullptr; }
+    ++bili->flow; // 让扫码轮询线程自行退出
+    if (bili_avatar_srv) { bili_avatar_srv->Release(); bili_avatar_srv = nullptr; }
+    menu_state.bili_avatar_srv = nullptr;
     try { gui.Shutdown(); } catch (...) {}
     Log("gui shutdown ok");
     try { d3d.Destroy(); } catch (...) {}

@@ -1,8 +1,13 @@
 #pragma once
 #include "parser.h"
+#include "account.h"
 #include "../net/winhttp_client.h"
+#include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <stdexcept>
+#include <utility>
+#include <vector>
 
 namespace bilibili {
 inline void ParserChecks(std::ostream& report) {
@@ -25,6 +30,42 @@ inline void ParserChecks(std::ostream& report) {
     check(requested.find("cid=102")!=std::string::npos&&requested.find("qn=64")!=std::string::npos,"Bili selected page/quality request");
     check(result.actual_quality==16&&!result.warning.empty()&&result.streams.size()==2,"Bili quality downgrade / backup");
     check(Parse("BV1xx411c7mu",{3,0},transport).error==ErrorCode::InvalidPage,"Bili invalid page must not clamp silently");
+    {
+        // Login cookie: every API request carries it, the short-link resolver never does,
+        // and automatic quality asks for the account's top tier.
+        std::vector<std::pair<std::string,std::string>> seen;
+        std::string redirect_headers;
+        Transport login;
+        login.get=[&](const std::string& url,const std::string& headers,std::string& body,int& status){
+            seen.push_back({url,headers});status=200;
+            body=url.find("/view?")!=std::string::npos?view:play;return true;
+        };
+        login.redirect=[&](const std::string&,const std::string& headers,std::string& target,int& status){
+            redirect_headers=headers;status=302;target="https://www.bilibili.com/video/BV1xx411c7mu/";return true;
+        };
+        ParseOptions signed_in;
+        signed_in.cookie="SESSDATA=abc%2C1%2Cdef*11; bili_jct=0123; DedeUserID=1; DedeUserID__ckMd5=ff";
+        auto signed_result=Parse("分享 https://b23.tv/fixture",signed_in,login);
+        check(signed_result.ok && !seen.empty(),"signed-in parse");
+        check(redirect_headers.find("Cookie:")==std::string::npos,"short link never receives the login cookie");
+        for(const auto& request:seen)
+            check(request.second.find("Cookie: "+signed_in.cookie+"\r\n")!=std::string::npos,"API requests carry the login cookie");
+        check(seen.back().first.find("qn=127")!=std::string::npos && seen.back().first.find("platform=html5")!=std::string::npos,
+            "signed-in automatic asks for the top tier as html5 MP4");
+        signed_in.quality=64;
+        signed_result=Parse("BV1xx411c7mu",signed_in,login);
+        check(signed_result.warning.find("大会员")!=std::string::npos && signed_result.warning.find("登录 B 站账号")==std::string::npos,
+            "signed-in downgrade explains membership / single-file limits instead of asking to sign in");
+        check(Parse("BV1xx411c7mu",{0,64},login).warning.find("登录 B 站账号")!=std::string::npos,"guest downgrade suggests signing in");
+        seen.clear();
+        Parse("BV1xx411c7mu",{},login);
+        for(const auto& request:seen)check(request.second.find("Cookie:")==std::string::npos,"guest requests carry no cookie");
+        check(seen.back().first.find("qn=80")!=std::string::npos,"guest automatic stays at 1080P");
+        seen.clear();
+        ParseOptions injected;injected.cookie="SESSDATA=x\r\nX-Injected: 1";
+        Parse("BV1xx411c7mu",injected,login);
+        for(const auto& request:seen)check(request.second.find("X-Injected")==std::string::npos,"CR/LF cookie is never sent");
+    }
     check(Parse("分享：https://b23.tv/fixture?p=1",{},transport).page==1,"Bili explicit p=1 beats redirect p=2");
     check(Parse("分享：https://b23.tv/fixture",{},transport).page==2,"Bili shared short link");
     const int previous_gets=gets;
@@ -34,12 +75,78 @@ inline void ParserChecks(std::ostream& report) {
     check(Parse("BV1xx411c7mu",{},transport).error==ErrorCode::SeparateStreams,"Bili must not return silent DASH as muxed");
     play=R"({"code":-403,"message":"Access denied"})";
     check(Parse("BV1xx411c7mu",{},transport).error==ErrorCode::Restricted,"Bili access restriction surfaced");
+    check(Parse("BV1xx411c7mu",{},transport).message.find("登录")!=std::string::npos,"guest restriction suggests signing in");
+    {
+        ParseOptions signed_in;signed_in.cookie="SESSDATA=x";
+        check(Parse("BV1xx411c7mu",signed_in,transport).message.find("登录")==std::string::npos,"signed-in restriction has no sign-in hint");
+    }
     play="not json";
     check(Parse("BV1xx411c7mu",{},transport).error==ErrorCode::JsonInvalid,"Bili malformed JSON");
     transport.get=[](const std::string&,const std::string&,std::string& body,int& status){status=200;body=R"({"code":0,"data":{"room_id":123,"live_status":0}})";return true;};
     check(Parse("https://live.bilibili.com/6",{},transport).error==ErrorCode::Offline,"Bili offline room");
     check(QualityLabel(112)=="1080P 高码率","Bili quality 112 is not 1440P");
     report<<"PASS: Bili page/quality selection, downgrade, backup, short links, invalid page, hostile host, DASH guard, restriction, malformed JSON, offline\n";
+    report<<"PASS: login cookie only on API hosts, never on short links, top-tier automatic quality, guest unchanged, CR/LF guard\n";
+}
+
+// QR login responses, cookie parsing and encrypted storage. Fixtures only; no network.
+inline void AccountChecks(std::ostream& report,const std::filesystem::path& scratch) {
+    auto check=[](bool ok,const char* message){if(!ok)throw std::runtime_error(message);};
+    Transport t;
+    std::string poll_body;
+    t.get=[&](const std::string& url,const std::string&,std::string& body,int& status){
+        status=200;
+        body=url.find("/qrcode/generate")!=std::string::npos?
+            R"({"code":0,"data":{"url":"https://account.bilibili.com/h5/account-h5/auth/scan-web?navhide=1&callback=close&qrcode_key=0123456789abcdef0123456789abcdef&from=","qrcode_key":"0123456789abcdef0123456789abcdef"}})":
+            poll_body;
+        return true;
+    };
+    QrTicket ticket;std::string error;
+    check(QrGenerate(ticket,error,t) && ticket.key.size()==32 && ticket.url.rfind("https://account.bilibili.com/",0)==0,"QR ticket");
+    poll_body=R"({"code":0,"data":{"url":"","code":86101,"message":"未扫码"}})";
+    check(QrPoll(ticket.key,t).status==QrStatus::Waiting,"QR waiting");
+    poll_body=R"({"code":0,"data":{"url":"","code":86090,"message":"二维码已扫码未确认"}})";
+    check(QrPoll(ticket.key,t).status==QrStatus::Scanned,"QR scanned");
+    poll_body=R"({"code":0,"data":{"url":"","code":86038,"message":"二维码已失效"}})";
+    check(QrPoll(ticket.key,t).status==QrStatus::Expired,"QR expired");
+    poll_body=R"({"code":0,"data":{"url":"https://passport.biligame.com/x/passport-login/web/crossDomain?DedeUserID=4242&DedeUserID__ckMd5=c0ffee&Expires=1790000000&SESSDATA=s1,1790000000,ab*11&bili_jct=0123456789abcdef0123456789abcdef&gourl=https%3A%2F%2Fwww.bilibili.com","code":0,"message":""}})";
+    auto confirmed=QrPoll(ticket.key,t);
+    check(confirmed.status==QrStatus::Confirmed && confirmed.account.mid==4242,"QR confirmed");
+    check(confirmed.account.CookieHeader()=="SESSDATA=s1%2C1790000000%2Cab*11; bili_jct=0123456789abcdef0123456789abcdef; DedeUserID=4242; DedeUserID__ckMd5=c0ffee",
+        "cookie header keeps browser encoding");
+    poll_body=R"({"code":0,"data":{"url":"https://x/?SESSDATA=a b&bili_jct=1&DedeUserID=1&DedeUserID__ckMd5=1","code":0}})";
+    const auto unsafe=QrPoll(ticket.key,t);
+    check(unsafe.status==QrStatus::Failed && unsafe.fatal && !unsafe.account.LoggedIn(),"unsafe cookie value rejected immediately");
+    poll_body="<html>gateway error</html>";
+    const auto transient=QrPoll(ticket.key,t);
+    check(transient.status==QrStatus::Failed && !transient.fatal,"transient poll failure is retried");
+
+    Account profile=confirmed.account;
+    poll_body=R"({"code":0,"data":{"isLogin":true,"mid":4242,"uname":"测试","face":"https://i0.hdslb.com/bfs/face/x.jpg","level_info":{"current_level":6},"vipStatus":1,"vipType":2,"vip_label":{"text":"年度大会员"}}})";
+    check(FetchProfile(profile,error,t)==ProfileStatus::Ok && profile.name=="测试" && profile.level==6 && profile.vip && profile.vip_label=="年度大会员",
+        "profile fields");
+    poll_body=R"({"code":-101,"message":"账号未登录","data":{"isLogin":false}})";
+    check(FetchProfile(profile,error,t)==ProfileStatus::LoggedOut,"expired cookie detected");
+    profile.face="https://evil.example/x.jpg";
+    std::vector<uint8_t> avatar;
+    check(!FetchAvatar(profile,avatar,t),"avatar only from Bilibili's image CDN");
+
+    const auto file=scratch/"bilibili-account-check.dat";
+    check(SaveAccount(file,confirmed.account),"encrypted save");
+    std::ifstream in(file,std::ios::binary);
+    const std::string raw((std::istreambuf_iterator<char>(in)),std::istreambuf_iterator<char>());
+    in.close();
+    check(raw.find("s1%2C")==std::string::npos && raw.find("0123456789abcdef")==std::string::npos && raw.find("4242")==std::string::npos,
+        "no plaintext credentials on disk");
+    Account loaded;
+    check(LoadAccount(file,loaded) && loaded.CookieHeader()==confirmed.account.CookieHeader(),"encrypted round trip");
+    std::string tampered=raw;tampered.back()^=1;
+    {std::ofstream out(file,std::ios::binary|std::ios::trunc);out.write(tampered.data(),(std::streamsize)tampered.size());}
+    Account rejected;
+    check(!LoadAccount(file,rejected) && !rejected.LoggedIn(),"tampered file rejected");
+    DeleteAccount(file);
+    check(!std::filesystem::exists(file),"sign-out deletes the file");
+    report<<"PASS: QR login states, cookie parsing, profile/expiry, avatar host guard, AES-256-GCM + DPAPI storage, tamper rejection\n";
 }
 inline int NetworkChecks() {
     std::ofstream log("bilibili-network-checks.txt");

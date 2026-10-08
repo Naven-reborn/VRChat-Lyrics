@@ -21,25 +21,26 @@
 | 音频中继 | 捕获网易云音频，通过 VB-Cable 接入 VRChat 麦克风 |
 | Bilibili | BV / AV / 分享链接解析，分集、清晰度、主备线路选择 |
 | 直播解析 | Bilibili 直播间链接，HLS / FLV 地址及备用线路 |
+| B 站账号 | 扫码登录，按账号权限解析更高画质，直播可获取原画；凭据加密保存在本机 |
 | 状态中心 | 自定义状态、AFK 自动检测、前台应用展示 |
 | 外观与动效 | 深色、浅色、毛玻璃主题；歌词换行、按钮回弹、旋转封面、RGB 故障标题 |
 | 后台运行 | 系统托盘、关闭窗口后继续运行 |
 
-## v3.4
+## v3.5
 
-本次更新重做了歌词主页和界面动效，也重新整理了 Bilibili 视频与直播解析流程。
+本次更新加入 Bilibili 扫码登录：登录后按账号权限解析视频和直播，登录凭据加密保存在本机。
 
-- 大字聚焦当前歌词，换行时平滑上移、淡入淡出；下方直接预览 Chatbox 内容。
-- 按钮按下轻微缩小，松开柔和回弹；切页与主题切换使用统一过渡。
-- 标题放大居中，加入随机 RGB 故障与恢复动画：每 3 秒一轮，1 秒效果、2 秒正常。
-- 毛玻璃下拉框使用独立配色；分集、画质、线路统一复用自定义选择控件。
-- 支持视频分集列表、清晰度切换、主备线路，以及 Bilibili 直播间解析。
+- 视频页顶部新增 B 站账号卡片，用哔哩哔哩 App 扫码即可登录，显示头像、昵称、等级和大会员状态。
+- 登录后“自动”清晰度请求账号可用的最高画质，直播可获取原画 / 蓝光。
+- 登录凭据使用 AES-256-GCM 加密，密钥由 Windows 账户保护；Cookie 只发送给 B 站接口。
+- 视频页新增“读取剪贴板”按钮，粘贴分享文本更方便。
+- 修复媒体会话初始化失败后，退出程序可能崩溃的问题。
 
 历史更新见 [GitHub Releases](https://github.com/Naven-reborn/VRChat-Lyrics/releases)。
 
 ## 开始使用
 
-1. 从 [Releases](https://github.com/Naven-reborn/VRChat-Lyrics/releases) 下载程序，或自行编译 `vrc-lyrics-3.4.exe`。
+1. 从 [Releases](https://github.com/Naven-reborn/VRChat-Lyrics/releases) 下载程序，或自行编译 `vrc-lyrics-3.5.exe`。
 2. 在 VRChat 中开启 **Action Menu → Options → OSC → Enabled**。
 3. 打开网易云、Spotify 或 YouTube Music 播放歌曲。
 4. 启动程序，确认曲目已识别，点击 **开始发送歌词**。
@@ -66,6 +67,17 @@
 
 VRChat 中需开启 **Allow Untrusted URLs**。地址失效时重新解析；结果区会显示实际画质、直播状态和解析错误。
 
+### 登录 B 站账号（可选）
+
+1. 在 **视频** 页顶部点击 **扫码登录**，用哔哩哔哩 App 的“扫一扫”扫描二维码，并在手机上确认。
+2. 登录后解析会使用账号权限：清晰度选 **自动** 时请求账号可用的最高画质，直播可获取原画 / 蓝光（未登录时直播最高为超清）。
+3. 点击 **退出登录**（需再点一次确认）会删除本地凭据，并通知 B 站注销该登录。
+
+- 登录凭据使用 AES-256-GCM 加密保存在 `%APPDATA%/vrc-lyrics/bilibili-account.dat`，每次保存都使用新的随机密钥，该密钥由 Windows DPAPI 绑定当前 Windows 账户；文件被改动或拷到别的电脑 / 账户都无法解密。`config.json` 不保存任何账号信息。
+- Cookie 只发送给 B 站 API，不会发给短链跳转和视频 CDN。
+- VRChat 只能播放音视频合一的单个文件。B 站的 1080P+、1080P60、4K 等大会员画质只提供音视频分离（DASH）版本，登录后也无法作为单个链接播放；视频最高为 B 站提供的 MP4 清晰度（通常 720P–1080P）。
+- 登录后生成的播放地址带有账号 UID，粘贴到房间后其他人可以看到。
+
 ### 主题与动画
 
 在 **设置 → 外观** 中切换深色、浅色和毛玻璃主题，调整毛玻璃不透明度与界面动画。歌词动画可在歌词设置中单独开关。
@@ -84,22 +96,22 @@ git -C deps/imgui checkout 5a76f2adf1b0403b86a45010121fb32a6bff8680
 ./build_release.ps1
 ```
 
-输出：`out/Release/vrc-lyrics-3.4.exe`。也可打开 `vrc-lyrics.sln` 构建。
+输出：`out/Release/vrc-lyrics-3.5.exe`。也可打开 `vrc-lyrics.sln` 构建。
 
 ### 开发验证
 
 ```powershell
 ./build_ui_test.ps1
-cd out/qa-build-3.4
-./vrc-lyrics-3.4-qa.exe --ui-capture
-./vrc-lyrics-3.4-qa.exe --bili-network-check
+cd out/qa-build-3.5
+./vrc-lyrics-3.5-qa.exe --ui-capture
+./vrc-lyrics-3.5-qa.exe --bili-network-check
 ```
 
 界面检查结果保存在 `captures/`；联网检查结果保存在 `bilibili-network-checks.txt`。
 
 ## 配置与结构
 
-正式配置保存在 `%APPDATA%/vrc-lyrics/config.json`。界面测试使用独立配置目录。
+正式配置保存在 `%APPDATA%/vrc-lyrics/config.json`，B 站登录凭据单独加密保存在同目录的 `bilibili-account.dat`。界面测试使用独立配置目录。
 
 ```text
 src/
@@ -108,7 +120,7 @@ src/
 ├── lyrics/     网易云 / LRCLib 歌词服务
 ├── osc/        VRChat Chatbox 通信
 ├── audio/      音频捕获、中继与设备管理
-├── bilibili/   视频、分集、画质与直播解析
+├── bilibili/   视频、分集、画质与直播解析；扫码登录与加密凭据
 ├── host/       Win32 窗口、D3D11 与托盘
 ├── config/     配置读写
 └── net/        网络请求

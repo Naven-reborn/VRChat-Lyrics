@@ -53,7 +53,7 @@ bool HttpGet(const std::string& url,
     // DEFAULT_PROXY 会用 Windows 系统代理配置(IE/Edge 那栏 / `netsh winhttp set proxy`)。
     // 用户开 Clash/v2ray 且设了系统代理时,GitHub 这种被墙的 URL 走代理就通了。
     // 没设代理就跟 NO_PROXY 一样直连,不会破坏既有行为。
-    HINTERNET hSession = WinHttpOpen(L"vrc-lyrics/3.4",
+    HINTERNET hSession = WinHttpOpen(L"vrc-lyrics/3.5",
         WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
     if (!hSession) return false;

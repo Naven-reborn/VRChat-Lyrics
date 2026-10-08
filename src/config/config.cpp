@@ -12,7 +12,7 @@
 
 namespace config {
 
-static std::filesystem::path ConfigDir() {
+std::filesystem::path DataDir() {
     PWSTR appdata = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &appdata))) {
         return std::filesystem::current_path();
@@ -27,7 +27,7 @@ static std::filesystem::path ConfigDir() {
 }
 
 static std::filesystem::path ConfigPath() {
-    return ConfigDir() / L"config.json";
+    return DataDir() / L"config.json";
 }
 
 void Load(menu::State& s) {
@@ -132,7 +132,7 @@ void Load(menu::State& s) {
 }
 
 bool Save(const menu::State& s) {
-    auto dir = ConfigDir();
+    auto dir = DataDir();
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
 

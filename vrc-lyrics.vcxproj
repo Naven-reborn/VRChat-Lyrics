@@ -40,7 +40,7 @@
   <PropertyGroup>
     <OutDir>$(SolutionDir)out\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)out\$(Configuration)\obj\</IntDir>
-    <TargetName>vrc-lyrics-3.4</TargetName>
+    <TargetName>vrc-lyrics-3.5</TargetName>
   </PropertyGroup>
 
   <ItemDefinitionGroup>
@@ -105,6 +105,7 @@
     <ClCompile Include="src\lyrics\lrclib.cpp" />
     <ClCompile Include="src\lyrics\lyrics_service.cpp" />
     <ClCompile Include="src\util\image.cpp" />
+    <ClCompile Include="src\util\qr_code.cpp" />
     <ClCompile Include="src\util\foreground.cpp" />
     <ClCompile Include="src\config\config.cpp" />
 
@@ -117,6 +118,7 @@
     <ClCompile Include="src\audio\vbcable_installer.cpp" />
 
     <ClCompile Include="src\bilibili\parser.cpp" />
+    <ClCompile Include="src\bilibili\account.cpp" />
 
     <ClCompile Include="deps\imgui\imgui.cpp" />
     <ClCompile Include="deps\imgui\imgui_demo.cpp" />
@@ -147,6 +149,7 @@
     <ClInclude Include="src\lyrics\lrclib.h" />
     <ClInclude Include="src\lyrics\lyrics_service.h" />
     <ClInclude Include="src\util\image.h" />
+    <ClInclude Include="src\util\qr_code.h" />
     <ClInclude Include="src\util\foreground.h" />
     <ClInclude Include="src\i18n\i18n.h" />
     <ClInclude Include="src\config\config.h" />
@@ -161,6 +164,7 @@
     <ClInclude Include="src\audio\vbcable_installer.h" />
 
     <ClInclude Include="src\bilibili\parser.h" />
+    <ClInclude Include="src\bilibili\account.h" />
 
   </ItemGroup>
 
