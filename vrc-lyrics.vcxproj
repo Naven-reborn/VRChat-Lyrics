@@ -40,7 +40,7 @@
   <PropertyGroup>
     <OutDir>$(SolutionDir)out\$(Configuration)\</OutDir>
     <IntDir>$(SolutionDir)out\$(Configuration)\obj\</IntDir>
-    <TargetName>vrc-lyrics-3.5</TargetName>
+    <TargetName>vrc-lyrics-3.6</TargetName>
   </PropertyGroup>
 
   <ItemDefinitionGroup>
@@ -98,6 +98,7 @@
     <ClCompile Include="src\menu\menu.cpp" />
     <ClCompile Include="src\osc\osc_message.cpp" />
     <ClCompile Include="src\osc\chatbox.cpp" />
+    <ClCompile Include="src\osc\avatar_lyrics.cpp" />
     <ClCompile Include="src\playback\smtc.cpp" />
     <ClCompile Include="src\net\winhttp_client.cpp" />
     <ClCompile Include="src\lyrics\lrc_parser.cpp" />

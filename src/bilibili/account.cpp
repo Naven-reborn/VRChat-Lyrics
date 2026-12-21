@@ -4,13 +4,16 @@
 #include <Windows.h>
 #include <bcrypt.h>
 #include <dpapi.h>
+#include <winhttp.h>
 #include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #pragma comment(lib,"bcrypt.lib")
 #pragma comment(lib,"crypt32.lib")
+#pragma comment(lib,"winhttp.lib")
 
 namespace bilibili {
 using Json=nlohmann::json;
@@ -41,25 +44,90 @@ static bool CookieSafe(const std::string& v) {
     for(unsigned char c:v)if(c<0x21 || c>0x7E || c==';' || c==',' || c=='"' || c=='\\')return false;
     return true;
 }
+// SESSDATA is the session itself; bili_jct (CSRF for sign-out) and the UID
+// cookies are optional extras, but every stored value must be cookie-safe.
 static bool Valid(const Account& a) {
-    return CookieSafe(a.sessdata) && CookieSafe(a.bili_jct) && CookieSafe(a.user_id) && CookieSafe(a.user_id_md5);
+    if(!CookieSafe(a.sessdata))return false;
+    for(const std::string* v:{&a.bili_jct,&a.user_id,&a.user_id_md5})
+        if(!v->empty() && !CookieSafe(*v))return false;
+    return true;
 }
 static int64_t Digits(const std::string& s) {
     if(s.empty() || s.size()>18 || !std::all_of(s.begin(),s.end(),[](unsigned char c){return std::isdigit(c)!=0;}))return 0;
     return std::stoll(s);
 }
+static std::string Trim(const std::string& s) {
+    const size_t a=s.find_first_not_of(" \t");
+    return a==std::string::npos?std::string():s.substr(a,s.find_last_not_of(" \t")-a+1);
+}
+static std::string Lower(std::string s) {
+    std::transform(s.begin(),s.end(),s.begin(),[](unsigned char c){return (char)std::tolower(c);});
+    return s;
+}
 
 std::string Account::CookieHeader() const {
     if(!LoggedIn())return {};
-    return "SESSDATA="+sessdata+"; bili_jct="+bili_jct+"; DedeUserID="+user_id+"; DedeUserID__ckMd5="+user_id_md5;
+    std::string header="SESSDATA="+sessdata;
+    if(!bili_jct.empty())header+="; bili_jct="+bili_jct;
+    if(!user_id.empty())header+="; DedeUserID="+user_id;
+    if(!user_id_md5.empty())header+="; DedeUserID__ckMd5="+user_id_md5;
+    return header;
 }
 
-bool AccountFromLoginUrl(const std::string& url,Account& account) {
+// Fills a credential only while it is still empty. Values keep their cookie
+// encoding, as browsers store them; bare commas (SESSDATA separators) are escaped.
+static void Take(Account& a,const std::string& name,std::string value) {
+    for(size_t p=0;(p=value.find(',',p))!=std::string::npos;p+=3)value.replace(p,1,"%2C");
+    std::string* slot=name=="SESSDATA"?&a.sessdata:name=="bili_jct"?&a.bili_jct:
+        name=="DedeUserID"?&a.user_id:name=="DedeUserID__ckMd5"?&a.user_id_md5:nullptr;
+    if(slot && slot->empty() && CookieSafe(value))*slot=std::move(value);
+}
+
+static int64_t HttpDateToUnix(const std::string& text) {
+    SYSTEMTIME st{};FILETIME ft{};
+    const std::wstring wide(text.begin(),text.end()); // HTTP dates are ASCII
+    if(!WinHttpTimeToSystemTime(wide.c_str(),&st) || !SystemTimeToFileTime(&st,&ft))return 0;
+    ULARGE_INTEGER t{};t.LowPart=ft.dwLowDateTime;t.HighPart=ft.dwHighDateTime;
+    return (int64_t)(t.QuadPart/10000000ULL)-11644473600LL;
+}
+
+// "name=value; Path=/; Expires=..." -> credentials (+ SESSDATA expiry).
+// Cookies that are already expired are deletions, never credentials.
+static void FromSetCookies(const std::vector<std::string>& headers,Account& a) {
+    const int64_t now=std::chrono::duration_cast<std::chrono::seconds>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+    for(const auto& header:headers){
+        const size_t semi=header.find(';');
+        const std::string pair=header.substr(0,semi);
+        const size_t eq=pair.find('=');
+        if(eq==std::string::npos)continue;
+        int64_t expires=0;bool max_age=false;
+        for(size_t start=semi==std::string::npos?header.size():semi+1;start<header.size();){
+            const size_t end=std::min(header.find(';',start),header.size());
+            const std::string attr=header.substr(start,end-start);
+            start=end+1;
+            const size_t aeq=attr.find('=');
+            if(aeq==std::string::npos)continue;
+            const std::string key=Lower(Trim(attr.substr(0,aeq))),value=Trim(attr.substr(aeq+1));
+            if(key=="max-age"){ // takes precedence over Expires (RFC 6265)
+                max_age=true;
+                expires=value.rfind('-',0)==0 || value=="0"?now:now+Digits(value);
+            }else if(key=="expires" && !max_age)expires=HttpDateToUnix(value);
+        }
+        if(expires!=0 && expires<=now)continue;
+        const std::string name=Trim(pair.substr(0,eq));
+        const bool fresh=name=="SESSDATA" && a.sessdata.empty();
+        Take(a,name,Trim(pair.substr(eq+1)));
+        if(fresh && !a.sessdata.empty())a.expires=expires;
+    }
+}
+
+// Older poll format: the cookies sit in the crossDomain URL's query string.
+static void FromLoginUrl(const std::string& url,Account& a) {
     const size_t q=url.find('?');
-    if(q==std::string::npos)return false;
+    if(q==std::string::npos)return;
     const size_t hash=url.find('#',q);
     const std::string query=url.substr(q+1,hash==std::string::npos?std::string::npos:hash-q-1);
-    Account a;
     for(size_t start=0;start<=query.size();){
         const size_t end=std::min(query.find('&',start),query.size());
         const std::string part=query.substr(start,end-start);
@@ -67,16 +135,41 @@ bool AccountFromLoginUrl(const std::string& url,Account& account) {
         const size_t eq=part.find('=');
         if(eq==std::string::npos)continue;
         const std::string key=part.substr(0,eq);
-        // Values keep their URL encoding, as browsers store them; bare commas
-        // (SESSDATA separators) are escaped the same way.
-        std::string value=part.substr(eq+1);
-        for(size_t p=0;(p=value.find(',',p))!=std::string::npos;p+=3)value.replace(p,1,"%2C");
-        if(key=="SESSDATA")a.sessdata=value;
-        else if(key=="bili_jct")a.bili_jct=value;
-        else if(key=="DedeUserID")a.user_id=value;
-        else if(key=="DedeUserID__ckMd5")a.user_id_md5=value;
-        else if(key=="Expires")a.expires=Digits(value);
+        if(key=="Expires"){if(a.expires==0)a.expires=Digits(part.substr(eq+1));}
+        else Take(a,key,part.substr(eq+1));
     }
+}
+
+static bool BiliDomain(const std::string& url) {
+    if(url.rfind("https://",0)!=0)return false;
+    const std::string host=Lower(url.substr(8,url.find_first_of("/:?#",8)-8));
+    for(const std::string base:{"bilibili.com","biligame.com"})
+        if(host==base || (host.size()>base.size() && host.compare(host.size()-base.size()-1,std::string::npos,"."+base)==0))return true;
+    return false;
+}
+
+// Current crossDomain ticket link: following it (Bilibili / biligame hosts only)
+// answers with the session cookies as Set-Cookie headers along the redirects.
+static void FollowCrossDomain(std::string url,const Transport& t,Account& a) {
+    std::string headers=RequestHeaders();
+    const size_t accept=headers.find("Accept: application/json");
+    if(accept!=std::string::npos)headers.replace(accept,24,"Accept: */*");
+    for(int hop=0;hop<5 && a.sessdata.empty() && BiliDomain(url);++hop){
+        std::string body,location;int status=0;std::vector<std::string> cookies;
+        const bool ok=t.raw?t.raw(url,headers,body,status,cookies,location):
+            net::HttpGetRaw(url,headers,body,status,cookies,location);
+        if(!ok)return;
+        FromSetCookies(cookies,a);
+        if(status<300 || status>=400 || location.empty())return;
+        if(location.rfind("//",0)==0)location="https:"+location;
+        else if(location.rfind("/",0)==0)location=url.substr(0,url.find('/',8))+location;
+        url=location;
+    }
+}
+
+bool AccountFromLoginUrl(const std::string& url,Account& account) {
+    Account a;
+    FromLoginUrl(url,a);
     if(!Valid(a))return false;
     a.mid=Digits(a.user_id);
     account=std::move(a);
@@ -100,16 +193,43 @@ bool QrGenerate(QrTicket& ticket,std::string& error,const Transport& t) {
 QrPollResult QrPoll(const std::string& key,const Transport& t) {
     QrPollResult result;
     try {
-        Json j;
-        if(!GetJson("https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key="+key,RequestHeaders(),t,j,result.message))
-            return result;
+        // Raw GET: since 2026-08 a confirmed login delivers its cookies only as
+        // Set-Cookie headers of this response, and the key is spent afterwards.
+        const std::string url="https://passport.bilibili.com/x/passport-login/web/qrcode/poll?qrcode_key="+key;
+        std::string body,location;int status=0;std::vector<std::string> cookies;
+        const bool ok=t.raw?t.raw(url,RequestHeaders(),body,status,cookies,location):
+            net::HttpGetRaw(url,RequestHeaders(),body,status,cookies,location);
+        if(!ok || status<200 || status>=300){
+            result.message="网络请求失败（HTTP "+std::to_string(status)+"），请检查网络后重试。";return result;
+        }
+        const Json j=Json::parse(body,nullptr,false);
+        if(j.is_discarded() || !j.is_object()){result.message="Bilibili 接口没有返回有效数据。";return result;}
         if(Num(j,"code",-1)!=0){result.message="查询登录状态失败："+Str(j,"message");return result;}
         const Json data=Object(j,"data");
         switch(Num(data,"code",-1)) {
-            case 0:
-                if(AccountFromLoginUrl(Str(data,"url"),result.account))result.status=QrStatus::Confirmed;
-                else {result.fatal=true;result.message="已确认登录，但没有收到有效的登录凭据，请刷新二维码重试。";}
+            case 0: {
+                Account a;
+                FromSetCookies(cookies,a);                        // current format
+                FromLoginUrl(Str(data,"url"),a);                  // older format
+                if(a.sessdata.empty())FollowCrossDomain(Str(data,"url"),t,a); // ticket link
+                if(Valid(a)){
+                    a.mid=Digits(a.user_id);
+                    result.account=std::move(a);
+                    result.status=QrStatus::Confirmed;
+                    break;
+                }
+                // Diagnostics name what arrived, never values.
+                std::string names;
+                for(const auto& header:cookies){
+                    const std::string name=Trim(header.substr(0,header.find('=')));
+                    if(!name.empty() && names.find(name)==std::string::npos)names+=(names.empty()?"":"、")+name;
+                }
+                const std::string link=Str(data,"url");
+                result.fatal=true;
+                result.message="已确认登录，但没有收到 SESSDATA（响应 Cookie："+(names.empty()?std::string("无"):names)+
+                    "；链接："+(link.find("ticket=")!=std::string::npos?"ticket":link.empty()?"无":"其他")+"），请刷新二维码重试。";
                 break;
+            }
             case 86101: result.status=QrStatus::Waiting; break;
             case 86090: result.status=QrStatus::Scanned; break;
             case 86038: result.status=QrStatus::Expired; break;
@@ -143,6 +263,7 @@ ProfileStatus FetchProfile(Account& account,std::string& error,const Transport& 
 
 bool Logout(const Account& account,const Transport& t) {
     if(!account.LoggedIn())return true;
+    if(account.bili_jct.empty())return false; // no CSRF token: local sign-out only
     const std::string url="https://passport.bilibili.com/login/exit/v2";
     const std::string headers=RequestHeaders(account.CookieHeader())+"Content-Type: application/x-www-form-urlencoded\r\n";
     const std::string body="biliCSRF="+account.bili_jct; // cookie-safe, needs no form escaping

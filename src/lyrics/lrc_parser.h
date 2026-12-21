@@ -8,6 +8,9 @@ namespace lyrics {
 struct LrcLine {
     int64_t     ms;
     std::string text;
+    // NetEase tlyric line with the same timestamp (always filled when available, independent of
+    // include_translation, which only controls whether it is also appended to text for the chatbox).
+    std::string translation;
 };
 
 // Parses LRC body (one or more "[mm:ss.xx]text" lines). Metadata-only lines

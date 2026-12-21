@@ -5,8 +5,8 @@
 
 #include <winver.h>
 1 VERSIONINFO
-FILEVERSION 3,5,0,0
-PRODUCTVERSION 3,5,0,0
+FILEVERSION 3,6,0,0
+PRODUCTVERSION 3,6,0,0
 FILEOS VOS_NT_WINDOWS32
 FILETYPE VFT_APP
 BEGIN
@@ -14,10 +14,10 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "VRChat Lyrics 3.5\0"
-            VALUE "FileVersion", "3.5.0.0\0"
+            VALUE "FileDescription", "VRChat Lyrics 3.6\0"
+            VALUE "FileVersion", "3.6.0.0\0"
             VALUE "ProductName", "VRChat Lyrics\0"
-            VALUE "ProductVersion", "3.5\0"
+            VALUE "ProductVersion", "3.6\0"
         END
     END
     BLOCK "VarFileInfo"

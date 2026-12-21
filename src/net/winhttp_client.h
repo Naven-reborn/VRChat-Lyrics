@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 
 namespace net {
 
@@ -18,6 +19,17 @@ bool ResolveRedirect(const std::string& url,
                      const std::string& headers,
                      std::string& out_location,
                      int& out_status);
+
+// GET with redirects and WinHTTP's cookie jar disabled. Returns every raw
+// Set-Cookie header value plus Location, for any HTTP status.
+// Returns true when a complete response was received (caller checks status).
+// Used by Bilibili QR login, whose credentials arrive as Set-Cookie headers.
+bool HttpGetRaw(const std::string& url,
+                const std::string& headers,
+                std::string& out_body,
+                int& out_status,
+                std::vector<std::string>& out_set_cookies,
+                std::string& out_location);
 
 // Synchronous HTTP/HTTPS POST via WinHTTP.
 // Headers is a "key: value\r\n..." string (Content-Type 必须由调用方在 headers 里指定)。

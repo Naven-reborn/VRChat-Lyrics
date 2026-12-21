@@ -3156,6 +3156,27 @@ static void DrawSettings(State& s) {
     NLToggle(i18n::t("Animated lyrics", "歌词动态效果", "歌詞動態效果"), &s.lyric_motion);
     CardEnd();
 
+    SectionTitle(i18n::t("AVATAR LYRICS", "模型歌词", "模型歌詞"));
+    CardBegin("##card_avatar_lyr");
+    ImGui::PushFont(font_caption);
+    ImGui::TextColored(col::text_dim, "%s",
+        i18n::t("Sends the lyrics to the lyrics effect on your avatar through OSC avatar parameters. Translated songs send the original and the translation.",
+                "通过 OSC 头像参数把歌词发给模型上的歌词特效。有翻译的歌会同时发送原文和翻译。",
+                "透過 OSC 頭像參數把歌詞發給模型上的歌詞特效。有翻譯的歌會同時發送原文和翻譯。"));
+    ImGui::PopFont();
+    NLToggle(i18n::t("Send to avatar", "发送到模型", "發送到模型"), &s.avatar_lyrics);
+    NLToggle(i18n::t("Fast protocol", "快速协议", "快速協議"), &s.avatar_v4);
+    if (s.avatar_packet_ms < 60 || s.avatar_packet_ms > 1000) s.avatar_packet_ms = 150;
+    NLSliderInt(i18n::t("Packet interval (ms)", "每个包的间隔 (毫秒)", "每個包的間隔 (毫秒)"), &s.avatar_packet_ms, 60, 600);
+    if (s.avatar_lead_ms < -2000 || s.avatar_lead_ms > 2000) s.avatar_lead_ms = 0;
+    NLSliderInt(i18n::t("Timing offset (ms, + = earlier)", "时间微调 (毫秒，正数提前)", "時間微調 (毫秒，正數提前)"), &s.avatar_lead_ms, -1500, 1500);
+    if (s.avatar_status[0]) {
+        ImGui::PushFont(font_caption);
+        ImGui::TextColored(col::text_dim, "%s", s.avatar_status);
+        ImGui::PopFont();
+    }
+    CardEnd();
+
     SectionTitle(i18n::t("FORMAT BUILDER", "格式构建", "格式建構"));
     if (s.scroll_to_format) {
         ImGui::SetScrollHereY(0.f);
@@ -3324,7 +3345,7 @@ void Draw(State& s, int win_w, int win_h) {
 #ifdef VRC_UI_TEST
     const char* ver = "UI TEST";
 #else
-    const char* ver = "v3.5";
+    const char* ver = "v3.6";
 #endif
     ImVec2 vsz = ImGui::CalcTextSize(ver);
     dl_fg->AddText(ImVec2(f0.x + wsz.x - vsz.x - S(12.f), f0.y + footer_h - S(18.f)),

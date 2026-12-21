@@ -75,6 +75,10 @@ void Load(menu::State& s) {
     get_int ("rate_limit_ms",      s.rate_limit_ms);
     get_int ("lyrics_provider",    s.lyrics_provider);
     get_bool("include_translation",s.include_translation);
+    get_bool("avatar_lyrics",      s.avatar_lyrics);
+    get_int ("avatar_packet_ms",   s.avatar_packet_ms);
+    get_int ("avatar_lead_ms",     s.avatar_lead_ms);
+    get_bool("avatar_v4",          s.avatar_v4);
     get_bool("strip_metadata_tags",s.strip_metadata_tags);
     get_str ("fmt_lyrics",         s.fmt_lyrics,    sizeof(s.fmt_lyrics));
     get_str ("fmt_no_lyrics",      s.fmt_no_lyrics, sizeof(s.fmt_no_lyrics));
@@ -150,6 +154,10 @@ bool Save(const menu::State& s) {
     j["rate_limit_ms"]      = s.rate_limit_ms;
     j["lyrics_provider"]    = s.lyrics_provider;
     j["include_translation"]= s.include_translation;
+    j["avatar_lyrics"]      = s.avatar_lyrics;
+    j["avatar_packet_ms"]   = s.avatar_packet_ms;
+    j["avatar_lead_ms"]     = s.avatar_lead_ms;
+    j["avatar_v4"]          = s.avatar_v4;
     j["strip_metadata_tags"]= s.strip_metadata_tags;
     // 旧字符串字段仍写出,方便回滚旧版;真正生效的是 builder。
     j["fmt_lyrics"]         = s.fmt_lyrics;

@@ -57,16 +57,32 @@ std::vector<LrcLine> FetchNeteaseLyrics(const std::string& ncm_id,
             DiagLog("parsed %zu lines", result.size());
         }
 
-        if (include_translation && j.contains("tlyric") && j["tlyric"].is_object() &&
+        // 翻译总是解析进 LrcLine::translation(模型歌词特效要用);
+        // include_translation 只决定要不要再拼到 text 里给 chatbox。
+        if (j.contains("tlyric") && j["tlyric"].is_object() &&
             j["tlyric"].contains("lyric") && j["tlyric"]["lyric"].is_string()) {
             std::string tlrc = j["tlyric"]["lyric"].get<std::string>();
             auto trans = ParseLrc(tlrc);
+            // 翻译时间戳常和原文差几毫秒到几百毫秒(精度不同 / 手打的翻译),
+            // 精确相等会漏掉 → 取 600ms 内最近的一行(空行不算)。
             for (auto& tl : trans) {
+                if (tl.text.empty()) continue;
                 auto it = std::lower_bound(result.begin(), result.end(), tl.ms,
                     [](const LrcLine& a, int64_t v) { return a.ms < v; });
-                if (it != result.end() && it->ms == tl.ms && !tl.text.empty()) {
-                    it->text += "\n";
-                    it->text += tl.text;
+                auto best = result.end();
+                int64_t best_d = 601;
+                for (auto c : { it, it == result.begin() ? result.end() : std::prev(it) }) {
+                    if (c == result.end() || c->text.empty() || !c->translation.empty()) continue;
+                    int64_t d = c->ms > tl.ms ? c->ms - tl.ms : tl.ms - c->ms;
+                    if (d < best_d) { best_d = d; best = c; }
+                }
+                it = best;
+                if (it != result.end()) {
+                    it->translation = tl.text;
+                    if (include_translation) {
+                        it->text += "\n";
+                        it->text += tl.text;
+                    }
                 }
             }
         }

@@ -52,11 +52,19 @@ inline void ParserChecks(std::ostream& report) {
             check(request.second.find("Cookie: "+signed_in.cookie+"\r\n")!=std::string::npos,"API requests carry the login cookie");
         check(seen.back().first.find("qn=127")!=std::string::npos && seen.back().first.find("platform=html5")!=std::string::npos,
             "signed-in automatic asks for the top tier as html5 MP4");
-        signed_in.quality=64;
+        // Downgrade wording (fixture always answers 360P). Up to 1080P only needs a login,
+        // so a signed-in miss there is the MP4 single-file ceiling, never 大会员.
+        signed_in.quality=80;
         signed_result=Parse("BV1xx411c7mu",signed_in,login);
-        check(signed_result.warning.find("大会员")!=std::string::npos && signed_result.warning.find("登录 B 站账号")==std::string::npos,
-            "signed-in downgrade explains membership / single-file limits instead of asking to sign in");
-        check(Parse("BV1xx411c7mu",{0,64},login).warning.find("登录 B 站账号")!=std::string::npos,"guest downgrade suggests signing in");
+        check(signed_result.warning.find("音视频分离")!=std::string::npos && signed_result.warning.find("大会员")==std::string::npos &&
+              signed_result.warning.find("登录")==std::string::npos,"signed-in 1080P miss names the single-file limit, not membership");
+        signed_in.quality=112;
+        check(Parse("BV1xx411c7mu",signed_in,login).warning.find("大会员清晰度")!=std::string::npos,"non-VIP asking 1080P+ is told it is a 大会员 tier");
+        signed_in.vip=true;
+        signed_result=Parse("BV1xx411c7mu",signed_in,login);
+        check(signed_result.warning.find("音视频分离")!=std::string::npos && signed_result.warning.find("大会员")==std::string::npos,
+            "VIP miss names the single-file limit");
+        check(Parse("BV1xx411c7mu",{0,64},login).warning.find("可能需要登录")!=std::string::npos,"guest downgrade mentions login as one possibility");
         seen.clear();
         Parse("BV1xx411c7mu",{},login);
         for(const auto& request:seen)check(request.second.find("Cookie:")==std::string::npos,"guest requests carry no cookie");
@@ -84,6 +92,22 @@ inline void ParserChecks(std::ostream& report) {
     check(Parse("BV1xx411c7mu",{},transport).error==ErrorCode::JsonInvalid,"Bili malformed JSON");
     transport.get=[](const std::string&,const std::string&,std::string& body,int& status){status=200;body=R"({"code":0,"data":{"room_id":123,"live_status":0}})";return true;};
     check(Parse("https://live.bilibili.com/6",{},transport).error==ErrorCode::Offline,"Bili offline room");
+    transport.get=[](const std::string& url,const std::string&,std::string& body,int& status){
+        status=200;
+        body=url.find("room_init")!=std::string::npos?R"({"code":0,"data":{"room_id":123,"live_status":1}})":
+            R"({"code":0,"data":{"live_status":1,"playurl_info":{"playurl":{"g_qn_desc":[{"qn":10000,"desc":"原画"},{"qn":250,"desc":"超清"}],)"
+            R"("stream":[{"protocol_name":"http_hls","format":[{"format_name":"ts","codec":[{"codec_name":"avc","current_qn":250,)"
+            R"("accept_qn":[10000,250],"base_url":"/live-bvc/1/live_1.m3u8?","url_info":[{"host":"https://cn-test.bilivideo.com","extra":"expires=1"}]}]}]}]}}}})";
+        return true;
+    };
+    const auto live_guest=Parse("https://live.bilibili.com/6",{0,10000},transport);
+    check(live_guest.ok && live_guest.actual_quality==250 && live_guest.warning.find("登录 B 站账号")!=std::string::npos,
+        "guest live downgrade suggests signing in");
+    {
+        ParseOptions live_signed;live_signed.quality=10000;live_signed.cookie="SESSDATA=x";
+        check(Parse("https://live.bilibili.com/6",live_signed,transport).warning.find("直播间当前没有提供")!=std::string::npos,
+            "signed-in live downgrade blames the room, not the login");
+    }
     check(QualityLabel(112)=="1080P 高码率","Bili quality 112 is not 1440P");
     report<<"PASS: Bili page/quality selection, downgrade, backup, short links, invalid page, hostile host, DASH guard, restriction, malformed JSON, offline\n";
     report<<"PASS: login cookie only on API hosts, never on short links, top-tier automatic quality, guest unchanged, CR/LF guard\n";
@@ -101,25 +125,83 @@ inline void AccountChecks(std::ostream& report,const std::filesystem::path& scra
             poll_body;
         return true;
     };
+    // Poll and crossDomain hops go through the raw seam (Set-Cookie / Location visible).
+    struct Hop { int status=200; std::string body, location; std::vector<std::string> cookies; };
+    Hop poll;
+    std::vector<std::string> followed;
+    Hop ticket_hop;
+    t.raw=[&](const std::string& url,const std::string&,std::string& body,int& status,
+              std::vector<std::string>& cookies,std::string& location){
+        const Hop& hop=url.find("/qrcode/poll")!=std::string::npos?poll:(followed.push_back(url),ticket_hop);
+        status=hop.status;body=hop.body;cookies=hop.cookies;location=hop.location;
+        return true;
+    };
     QrTicket ticket;std::string error;
     check(QrGenerate(ticket,error,t) && ticket.key.size()==32 && ticket.url.rfind("https://account.bilibili.com/",0)==0,"QR ticket");
-    poll_body=R"({"code":0,"data":{"url":"","code":86101,"message":"未扫码"}})";
+    poll.body=R"({"code":0,"data":{"url":"","code":86101,"message":"未扫码"}})";
     check(QrPoll(ticket.key,t).status==QrStatus::Waiting,"QR waiting");
-    poll_body=R"({"code":0,"data":{"url":"","code":86090,"message":"二维码已扫码未确认"}})";
+    poll.body=R"({"code":0,"data":{"url":"","code":86090,"message":"二维码已扫码未确认"}})";
     check(QrPoll(ticket.key,t).status==QrStatus::Scanned,"QR scanned");
-    poll_body=R"({"code":0,"data":{"url":"","code":86038,"message":"二维码已失效"}})";
+    poll.body=R"({"code":0,"data":{"url":"","code":86038,"message":"二维码已失效"}})";
     check(QrPoll(ticket.key,t).status==QrStatus::Expired,"QR expired");
-    poll_body=R"({"code":0,"data":{"url":"https://passport.biligame.com/x/passport-login/web/crossDomain?DedeUserID=4242&DedeUserID__ckMd5=c0ffee&Expires=1790000000&SESSDATA=s1,1790000000,ab*11&bili_jct=0123456789abcdef0123456789abcdef&gourl=https%3A%2F%2Fwww.bilibili.com","code":0,"message":""}})";
+
+    // Current format (2026-08+): ticket link, credentials only in the poll's Set-Cookie headers.
+    const std::string ticket_body=R"({"code":0,"data":{"url":"https://passport.biligame.com/x/passport-login/web/crossDomain?ticket=t-0123456789&gourl=https%3A%2F%2Fwww.bilibili.com","refresh_token":"r","code":0,"message":""}})";
+    poll.body=ticket_body;
+    poll.cookies={
+        "SESSDATA=; Path=/; Domain=bilibili.com; Max-Age=0",
+        "SESSDATA=s1%2C2000000000%2Cab*11CjBx-_y; Path=/; Domain=bilibili.com; Expires=Wed, 18 May 2033 03:33:20 GMT; HttpOnly; Secure",
+        "bili_jct=0123456789abcdef0123456789abcdef; Path=/; Domain=bilibili.com; Expires=Wed, 18 May 2033 03:33:20 GMT",
+        "DedeUserID=4242; Path=/; Domain=bilibili.com; Expires=Wed, 18 May 2033 03:33:20 GMT",
+        "DedeUserID__ckMd5=c0ffee; Path=/; Domain=bilibili.com; Expires=Wed, 18 May 2033 03:33:20 GMT",
+        "sid=abc; Path=/; Domain=bilibili.com"};
     auto confirmed=QrPoll(ticket.key,t);
-    check(confirmed.status==QrStatus::Confirmed && confirmed.account.mid==4242,"QR confirmed");
-    check(confirmed.account.CookieHeader()=="SESSDATA=s1%2C1790000000%2Cab*11; bili_jct=0123456789abcdef0123456789abcdef; DedeUserID=4242; DedeUserID__ckMd5=c0ffee",
-        "cookie header keeps browser encoding");
-    poll_body=R"({"code":0,"data":{"url":"https://x/?SESSDATA=a b&bili_jct=1&DedeUserID=1&DedeUserID__ckMd5=1","code":0}})";
+    check(confirmed.status==QrStatus::Confirmed && confirmed.account.mid==4242 && followed.empty(),"QR confirmed via poll Set-Cookie");
+    check(confirmed.account.CookieHeader()=="SESSDATA=s1%2C2000000000%2Cab*11CjBx-_y; bili_jct=0123456789abcdef0123456789abcdef; DedeUserID=4242; DedeUserID__ckMd5=c0ffee",
+        "Set-Cookie credentials keep browser encoding; deletion cookie ignored");
+    check(confirmed.account.expires==2000000000,"SESSDATA expiry from Set-Cookie Expires");
+
+    // Current format, cookies only arrive while following the ticket link.
+    poll.cookies={"sid=abc; Path=/"};
+    ticket_hop.status=302;ticket_hop.location="https://www.bilibili.com/";
+    ticket_hop.cookies={"SESSDATA=s2%2C2000000000%2Ccd*11; Path=/; Domain=biligame.com","bili_jct=fedcba9876543210fedcba9876543210; Path=/","DedeUserID=77; Path=/"};
+    auto followed_login=QrPoll(ticket.key,t);
+    check(followed_login.status==QrStatus::Confirmed && followed.size()==1 && followed[0].rfind("https://passport.biligame.com/",0)==0 &&
+          followed_login.account.CookieHeader()=="SESSDATA=s2%2C2000000000%2Ccd*11; bili_jct=fedcba9876543210fedcba9876543210; DedeUserID=77",
+        "ticket link followed once and its Set-Cookie used");
+
+    // A ticket on any other host is never requested.
+    followed.clear();
+    poll.body=R"({"code":0,"data":{"url":"https://passport.evil.example/x/crossDomain?ticket=t","code":0}})";
+    auto foreign=QrPoll(ticket.key,t);
+    check(foreign.status==QrStatus::Failed && foreign.fatal && followed.empty(),"foreign ticket host never followed");
+    check(foreign.message.find("sid")!=std::string::npos && foreign.message.find("abc")==std::string::npos,
+        "diagnostics name cookies without values");
+
+    // Older format: cookies in the crossDomain URL query.
+    poll.cookies.clear();
+    poll.body=R"({"code":0,"data":{"url":"https://passport.biligame.com/x/passport-login/web/crossDomain?DedeUserID=4242&DedeUserID__ckMd5=c0ffee&Expires=1790000000&SESSDATA=s1,1790000000,ab*11&bili_jct=0123456789abcdef0123456789abcdef&gourl=https%3A%2F%2Fwww.bilibili.com","code":0,"message":""}})";
+    auto legacy=QrPoll(ticket.key,t);
+    check(legacy.status==QrStatus::Confirmed && legacy.account.expires==1790000000 &&
+          legacy.account.CookieHeader()=="SESSDATA=s1%2C1790000000%2Cab*11; bili_jct=0123456789abcdef0123456789abcdef; DedeUserID=4242; DedeUserID__ckMd5=c0ffee",
+        "older URL format still accepted");
+
+    poll.body=R"({"code":0,"data":{"url":"https://x/?SESSDATA=a b&bili_jct=1","code":0}})";
     const auto unsafe=QrPoll(ticket.key,t);
     check(unsafe.status==QrStatus::Failed && unsafe.fatal && !unsafe.account.LoggedIn(),"unsafe cookie value rejected immediately");
-    poll_body="<html>gateway error</html>";
+    poll.body="<html>gateway error</html>";
     const auto transient=QrPoll(ticket.key,t);
     check(transient.status==QrStatus::Failed && !transient.fatal,"transient poll failure is retried");
+    poll.status=502;poll.body=R"({"code":0,"data":{"code":86101}})";
+    check(QrPoll(ticket.key,t).status==QrStatus::Failed,"HTTP error is a transient failure");
+    poll.status=200;
+
+    // SESSDATA alone is a usable session; sign-out without bili_jct stays local.
+    Account minimal;
+    check(AccountFromLoginUrl("https://x/?SESSDATA=only%2C1%2Cx*1",minimal) && minimal.CookieHeader()=="SESSDATA=only%2C1%2Cx*1","SESSDATA-only session");
+    bool posted=false;
+    Transport no_post;no_post.post=[&](const std::string&,const std::string&,const std::string&,std::string&,int&){posted=true;return true;};
+    check(!Logout(minimal,no_post) && !posted,"no CSRF token, no server sign-out request");
 
     Account profile=confirmed.account;
     poll_body=R"({"code":0,"data":{"isLogin":true,"mid":4242,"uname":"测试","face":"https://i0.hdslb.com/bfs/face/x.jpg","level_info":{"current_level":6},"vipStatus":1,"vipType":2,"vip_label":{"text":"年度大会员"}}})";
@@ -170,6 +252,14 @@ inline int NetworkChecks() {
             const bool reachable=net::HttpGet(result.url,"Range: bytes=0-511\r\n",body,status)&&status==206;
             log<<"Media range without Referer: "<<reachable<<" HTTP "<<status<<" bytes="<<body.size()<<'\n';if(!reachable)++failed;
         }
+    }
+    {
+        // Real passport endpoints through the raw (Set-Cookie aware) GET; nobody scans.
+        QrTicket ticket;std::string error;
+        const bool generated=QrGenerate(ticket,error);
+        const auto state=generated?QrPoll(ticket.key).status:QrStatus::Failed;
+        log<<"QR login generate="<<generated<<" poll="<<(int)state<<" (Waiting="<<(int)QrStatus::Waiting<<") "<<error<<'\n';
+        if(!generated || state!=QrStatus::Waiting)++failed;
     }
     return failed?1:0;
 }

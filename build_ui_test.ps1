@@ -13,9 +13,9 @@ if (-not $builder) { throw 'Visual Studio C++ Build Tools not found.' }
 Push-Location $PSScriptRoot
 try {
     & $builder 'vrc-lyrics.sln' "/p:Configuration=$Configuration" '/p:Platform=x64' `
-        '/p:TargetName=vrc-lyrics-3.5-qa' '/p:OutDir=out\qa-build-3.5\' `
-        "/p:IntDir=out\qa-build-3.5\obj\" `
+        '/p:TargetName=vrc-lyrics-3.6-qa' '/p:OutDir=out\qa-build-3.6\' `
+        "/p:IntDir=out\qa-build-3.6\obj\" `
         "/p:ForceImportBeforeCppTargets=$PSScriptRoot\ui-test.props" '/m' '/nologo' '/v:minimal'
     if ($LASTEXITCODE -ne 0) { throw "Build failed: $LASTEXITCODE" }
-    Write-Output (Join-Path $PSScriptRoot 'out\qa-build-3.5\vrc-lyrics-3.5-qa.exe')
+    Write-Output (Join-Path $PSScriptRoot 'out\qa-build-3.6\vrc-lyrics-3.6-qa.exe')
 } finally { Pop-Location }

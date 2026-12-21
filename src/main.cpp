@@ -5,6 +5,7 @@
 #include "menu/menu.h"
 #include "menu/style.h"
 #include "osc/chatbox.h"
+#include "osc/avatar_lyrics.h"
 #include "playback/smtc.h"
 #include "lyrics/lyrics_service.h"
 #include "lyrics/lrc_parser.h"
@@ -79,7 +80,7 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
         w = (std::min)(w, (int)(work_area.right-work_area.left)-32);
         h = (std::min)(h, (int)(work_area.bottom-work_area.top)-32);
     }
-    if (!window.Create(L"VRC Lyrics 3.5", w, h)) { Log("window failed"); return 1; }
+    if (!window.Create(L"VRC Lyrics 3.6", w, h)) { Log("window failed"); return 1; }
     window.SetDragRegion((int)(40 * menu::ui_scale));
     window.SetTitleButtonZone((int)(180 * menu::ui_scale));
     Log("window ok");
@@ -205,6 +206,8 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
 
     osc::Chatbox chatbox;
     if (!chatbox.Init()) Log("chatbox init failed");
+    osc::AvatarLyrics avatar_lyrics;
+    if (!avatar_lyrics.Init()) Log("avatar lyrics init failed");
     chatbox.SetTarget(menu_state.osc_host, menu_state.osc_port);
     chatbox.SetRateLimitMs(menu_state.rate_limit_ms);
 
@@ -572,6 +575,15 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
                 if (idx >= 0) current_line = bundle->lines[idx].text;
             }
             copy_safe(menu_state.np_current_line, sizeof(menu_state.np_current_line), current_line);
+
+            // 模型歌词特效:跟 chatbox 一样只在服务运行时发;暂停时保持当前显示。
+            avatar_lyrics.SetTarget(menu_state.osc_host, menu_state.osc_port);
+            avatar_lyrics.SetPacketMs(menu_state.avatar_packet_ms);
+            avatar_lyrics.SetLeadMs(menu_state.avatar_lead_ms);
+            avatar_lyrics.SetProtocol(menu_state.avatar_v4 ? 4 : 3);
+            avatar_lyrics.Update(menu_state.avatar_lyrics && menu_state.service_running, t->match_key,
+                                 menu_state.np_has_lyrics ? &bundle->lines : nullptr, pos, menu_state.np_playing);
+            copy_safe(menu_state.avatar_status, sizeof(menu_state.avatar_status), avatar_lyrics.Status());
         } else {
             menu_state.np_detected = false;
             menu_state.np_has_lyrics = false;
@@ -582,6 +594,8 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
             menu_state.np_pos_ms = menu_state.np_dur_ms = 0;
             menu_state.cover_square_srv = nullptr;
             lyrics::Query empty; lyrics.Request(empty);  // clear
+            avatar_lyrics.Update(false, std::string(), nullptr, 0, false);
+            copy_safe(menu_state.avatar_status, sizeof(menu_state.avatar_status), avatar_lyrics.Status());
         }
 
         // 同步主题 → Acrylic / clear 语义。
@@ -846,6 +860,7 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
                 const std::string input=menu_state.video_input;
                 bilibili::ParseOptions options;
                 options.cookie=bili_account.CookieHeader();
+                options.vip=bili_account.vip;
                 if(!menu_state.video_input_changed) {
                     const auto& pages=menu_state.video_result.pages;
                     if(menu_state.video_page_index>=0 && menu_state.video_page_index<(int)pages.size())
@@ -964,6 +979,7 @@ int APIENTRY wWinMain(HINSTANCE, HINSTANCE, LPWSTR args, int) {
     Log("config saved on quit");
 
     try { chatbox.Shutdown(); } catch (...) {}
+    try { avatar_lyrics.Shutdown(); } catch (...) {}
     if (current_srv)  { current_srv->Release();  current_srv  = nullptr; }
     if (previous_srv) { previous_srv->Release(); previous_srv = nullptr; }
     if (square_srv) { square_srv->Release(); square_srv = nullptr; }

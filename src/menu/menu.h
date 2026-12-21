@@ -85,6 +85,13 @@ struct State {
     int  rate_limit_ms = 1300;
     int  lyrics_provider = 0; // 0=Netease only, 1=Netease then LRCLib, 2=LRCLib only
     bool include_translation = false;
+    // 模型歌词:把歌词通过 OSC 头像参数发给模型上的歌词特效(如 World Lyrics)。
+    // 有翻译的歌 = 胸口原文 + 脚下翻译;没翻译的 = 上一句 / 当前句 / 下一句。
+    bool avatar_lyrics = false;
+    int  avatar_packet_ms = 150;   // 每个字之间的间隔(要 ≥ VRChat 参数同步间隔,别人才收得全)
+    int  avatar_lead_ms = 0;       // 时间微调:正数 = 提前出现
+    bool avatar_v4 = true;         // 快速协议:每包 5 个字;关掉 = 旧版协议(每包 1 个字)
+    char avatar_status[160] = "";  // main.cpp 每帧写入,设置页显示
     bool strip_metadata_tags = true;
     // 关窗时最小化到托盘后台跑(默认开)。关掉则真正退出进程。
     bool minimize_to_tray = true;

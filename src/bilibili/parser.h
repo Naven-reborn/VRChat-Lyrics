@@ -12,7 +12,8 @@ struct Quality { int id=0; std::string label; };
 struct Stream { std::string url, label, format; };
 // cookie: Cookie header value from the user's own QR login (Account::CookieHeader),
 // empty for guest requests. It is sent only to Bilibili API hosts.
-struct ParseOptions { int page=0; int quality=0; std::string cookie; };
+// vip: the account has 大会员, used only to explain quality downgrades.
+struct ParseOptions { int page=0; int quality=0; std::string cookie; bool vip=false; };
 struct ParseResult {
     bool ok=false, live=false;
     ErrorCode error=ErrorCode::None;
@@ -28,6 +29,8 @@ struct Transport {
     std::function<bool(const std::string&,const std::string&,std::string&,int&)> get;
     std::function<bool(const std::string&,const std::string&,std::string&,int&)> redirect;
     std::function<bool(const std::string&,const std::string&,const std::string&,std::string&,int&)> post;
+    // No redirects; exposes Set-Cookie values and Location (QR login). See net::HttpGetRaw.
+    std::function<bool(const std::string&,const std::string&,std::string&,int&,std::vector<std::string>&,std::string&)> raw;
 };
 // Browser-like request headers shared by the parser and the account module.
 std::string RequestHeaders(const std::string& cookie={});

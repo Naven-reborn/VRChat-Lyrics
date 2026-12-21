@@ -112,9 +112,18 @@ static void Finish(ParseResult& r,const ParseOptions& options) {
     r.url=r.streams.front().url;r.format=r.streams.front().format;r.node=Host(r.url);
     r.quality=QualityLabel(r.actual_quality,r.live);
     r.ok=true;r.error=ErrorCode::None;r.api_code=0;r.message.clear();
-    if(options.quality && r.actual_quality!=options.quality)
-        r.warning+="所选 "+QualityLabel(options.quality,r.live)+" 未返回，实际为 "+r.quality+(options.cookie.empty()?
-            "；登录 B 站账号后可获取更高清晰度。":"；该清晰度可能需要大会员，或 B 站没有提供可直接播放的单文件版本。");
+    if(!options.quality || r.actual_quality==options.quality)return;
+    const std::string wanted=QualityLabel(options.quality,r.live);
+    r.warning+="所选 "+wanted+" 未返回，实际为 "+r.quality;
+    const bool guest=options.cookie.empty();
+    if(r.actual_quality>options.quality)r.warning+="。";
+    else if(r.live)r.warning+=guest?"；登录 B 站账号后可获取更高清晰度。":"；该直播间当前没有提供这个清晰度。";
+    // Only 1080P+ and above (qn>=112) are 大会员 tiers; up to 1080P a login is enough,
+    // so a signed-in downgrade there means the MP4 single file stops lower.
+    else if(guest)r.warning+="；可能需要登录，也可能是 B 站没有该清晰度的单文件版本。";
+    else if(options.quality>=112 && !options.vip)
+        r.warning+="；"+wanted+" 属于大会员清晰度，而且 B 站通常只提供音视频分离版本，VRChat 无法播放。";
+    else r.warning+="：这个视频的 "+wanted+" 只有音视频分离版本，VRChat 无法播放，可直接播放的单文件最高为 "+r.quality+"。";
 }
 static ParseResult ParseLive(const std::string& room,const ParseOptions& options,const std::string& headers,const Transport& t) {
     ParseResult r;r.live=true;r.page=0;r.requested_quality=options.quality;r.source_url="https://live.bilibili.com/"+room;
